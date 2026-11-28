@@ -52,6 +52,10 @@
 - 上线清单已发研究服务台：①分发 skill c31a4b79 和加了 `services.vllm-qwen3` 的配置；②a100 crontab 加 `board serve`；③转告 monitor-bench：起草带 `gpu_limit` 的新候选决定（`replaces: overnight-gpu-limits`，用户在控制台采纳），申请改用 `board/services/`，从状态文件读 url，接力的卡写 `start: auto`。`~/.venvs/vllm-serve` 是各台本地的环境，请研究服务台查哪几台有。
 - 推送：624f79a 以前的几个提交推送失败（GitHub 认证不过），要用户运行 `bash ~/desk/tools/push-with-github-token.sh ~/gpu-board`。
 
+### 第三批已上线（2026-11-28，研究服务台核对过 6 台；我在 a100 上也复核过）
+skill c31a4b79…，配置 9d03541b…（带 `vllm-qwen3` 模板），a100 crontab 已有 `*/5 board serve`。迁移已经转给 monitor-bench2。`~/.venvs/vllm-serve`（vllm 0.19.0）只有 xtraa100 有。
+- 之后又做了：模板可以写 `servers`（有它环境的服务器），调度只在这几台里挑；申请指定了别的服务器就拒绝（研究服务台提议，用户 2026-11-28 同意，选的是 A：写在配置里；放弃的 B 是去探测命令里的程序在不在）。提交 11ea2fd，skill fd958443…。要研究服务台在配置的 `vllm-qwen3` 里加 `"servers": ["xtraa100"]`，和 skill 一起分发。我这边推送一直认证失败，要用推送脚本。
+
 ### 可靠性关卡全部做完。以后可以做的
 - 控制台显示服务状态（目前只能在 GPU 页看到 vLLM 进程）。
 - 关卡 4 改成要求尝试正文提到运行编号（现在只看文件修改时间）。
