@@ -349,7 +349,7 @@ services/closed/              收尾后三个文件移到这里
 {"template": "vllm", "model": "<共享目录>/models/Qwen--Qwen3.5-9B", "served_name": "small-9b",
  "max_model_len": 16384, "gpus": 1, "server": "gpu-a100", "task": "eval-batch2", "hours": 12, "note": "说明"}
 ```
-- `template`：个人配置 `services` 里的模板名；起服务的命令来自模板（用户批准过的），申请里不能写命令。
+- `template`：个人配置 `services` 里的模板名；起服务的命令来自模板（用户批准过的），申请里不能写命令。模板可以写 `servers`（有它的环境的服务器），这时只在那几台上起；申请的 `server` 不在其中就拒绝。
 - `model` 必须是共享目录 `models/` 下已有的模型；`served_name` 只用字母、数字和 `._-`；`gpus` 是卡数（默认 1）；`server` 可选，不写就按配置里的服务器顺序找空卡；`task` 是申请它的任务卡；`hours` 是最长占用的小时数（默认 12，最多 24）。端口由程序分配。
 - 状态的 `state`：排队（`reason` 写为什么还不能起）、暂缓（申请方的会话在等权限批准）、启动中、就绪（`url` 是地址）、拒绝（申请不合格，改好后自动再试）、已停、失败。
 - 服务只听本机（127.0.0.1），用它的程序要跑在状态里写的那台服务器上。

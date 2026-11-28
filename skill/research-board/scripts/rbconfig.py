@@ -33,7 +33,7 @@ def load(path=None):
     """The validated configuration with defaults filled in and paths expanded:
     {"projects_root", "shared_dir", "tools_dir", "state_dir", "servers": [{"name", "host"}], "home_server",
      "claude_bin", "secrets_dir", "max_task_sessions", "console": {...}, "sessions": {...}, "path",
-     "services": {template name: {"command", "health", "ports": [first, last]}} (board serve)}."""
+     "services": {template name: {"command", "health", "ports": [first, last], "servers": [names] or None}} (board serve)}."""
     path = os.path.expanduser(path) if path else config_path()
     hint = "照仓库里的 config.example.json 写一份（或者用环境变量 %s 指到它）" % ENV
     try:
@@ -65,6 +65,11 @@ def load(path=None):
     if bad:
         raise ConfigError('配置文件 %s 的 services 写得不对（%s）：应该是 {"模板名": {"command": "...", "health": "http://...{port}...", '
                           '"ports": [起, 止]}}' % (path, "、".join(map(str, bad))))
+    for n, t in services.items():   # where a template can run: servers with its environment (none: anywhere)
+        if t.get("servers") is not None and not (isinstance(t["servers"], list) and t["servers"]
+                                                 and all(x in names for x in t["servers"])):
+            raise ConfigError("配置文件 %s 的 services 模板「%s」的 servers 要写 servers 里的服务器名（%s）"
+                              % (path, n, "、".join(names) or "没有"))
     for n, t in services.items():   # fill each template once now, so a typo stops here and not in the middle of a night
         try:
             t["command"].format(gpus="0", model="/m", served_name="s", port=8000, max_model_len=1)
@@ -82,7 +87,8 @@ def load(path=None):
             "secrets_dir": _path(raw.get("secrets_dir")) or os.path.expanduser("~/.config/secrets"),
             "max_task_sessions": int(raw.get("max_task_sessions") or 4),
             "console": console, "sessions": dict(SESSIONS_DEFAULTS, **(raw.get("sessions") or {})),
-            "services": {n: {"command": t["command"], "health": t["health"], "ports": list(t["ports"])} for n, t in services.items()}}
+            "services": {n: {"command": t["command"], "health": t["health"], "ports": list(t["ports"]),
+                             "servers": list(t["servers"]) if t.get("servers") else None} for n, t in services.items()}}
 
 
 def _port_range(x):

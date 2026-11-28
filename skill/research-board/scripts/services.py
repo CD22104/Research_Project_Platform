@@ -11,7 +11,8 @@ up every 20 minutes to do it. So the session writes a request, board/services/<n
   done     board/services/<name>.done         written by the requester when it no longer needs the service
 
 The command comes from a template in the personal configuration (services), which the user approved; values from
-the request are shell-quoted into it. A project may use at most the GPUs its latest adopted decision allows
+the request are shell-quoted into it. A template may name the servers that have its environment (servers); only
+those are used for it. A project may use at most the GPUs its latest adopted decision allows
 (gpu_limit: [gpu-a100 4, gpu-h100 all]); without one nothing starts. Every service is stopped, like a defer, when
 its requester is done, the request is gone, the task card is 完成 / 放弃 / 暂停, its hours are up, or it died.
 One pass: one ssh per server; plan() decides, apply() acts. Standard library only.
@@ -131,6 +132,9 @@ def refusal(name, req, cfg, board):
         return "hours 是最长占用的小时数，写 0 到 %d 之间" % HOURS_MAX
     if req.get("server") is not None and not server_name(req["server"], cfg):
         return "server「%s」不在配置的服务器里" % req["server"]
+    where = cfg["services"][req["template"]].get("servers")
+    if req.get("server") is not None and where and server_name(req["server"], cfg) not in where:
+        return "模板「%s」只能在 %s 上跑（那里才有它的环境），server 写了 %s" % (req["template"], "、".join(where), req["server"])
     t = req.get("task")
     if not (isinstance(t, str) and P.valid_name(t) and os.path.isfile(os.path.join(board, "tasks", t + ".md"))):
         return "task 要写申请它的任务卡 id（board/tasks/<id>.md 要存在）"
@@ -280,8 +284,12 @@ def plan(projects, probes, cfg, now):
                 acts.append(dict(base, do="hold", reason="申请它的任务卡 %s 的会话在等权限批准，先不起，免得空占卡" % req["task"]))
                 continue
             want = req.get("gpus", 1)
-            servers = [server_name(req["server"], cfg)] if req.get("server") else [s for s in order if s in p["limit"]]
+            where = cfg["services"][req["template"]].get("servers")     # servers that have the template's environment
+            servers = ([server_name(req["server"], cfg)] if req.get("server")
+                       else [s for s in order if s in p["limit"] and (not where or s in where)])
             why_not, chosen = [], None
+            if not servers:
+                why_not.append("模板「%s」能用的服务器（%s）都不在 gpu_limit 里" % (req["template"], "、".join(where or [])))
             for srv in servers:
                 pr = probes.get(srv) or {}
                 if srv not in p["limit"]:

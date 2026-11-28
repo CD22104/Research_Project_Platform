@@ -226,6 +226,42 @@ class Starting(Base):
                          ("排队", "gpu-a100 上本项目已占 1 张，上限 1；gpu-h100 空卡 0 张，要 1 张"))
         self.assertEqual(self.fake.started, [])
 
+    def test_only_servers_with_the_templates_environment(self):
+        """A template that names its servers is started only there; a request for another server is refused."""
+        self.fake.state["gpu-a100"]["gpus"] = {i: 70000 for i in range(8)}             # a100 full, h100 free
+        self.request()
+        self.run_()
+        self.assertEqual(self.status()["server"], "gpu-h100")                            # anywhere: h100
+        os.remove(os.path.join(self.board, "services", "qwen9b.status.json"))
+        self.fake = FakeServers(self.cfg, "gpu-a100")
+        self.fake.state["gpu-a100"]["gpus"] = {i: 70000 for i in range(8)}
+        self.cfg["services"]["vllm"]["servers"] = ["gpu-a100"]                           # its environment is on a100 only
+        self.run_()
+        self.assertEqual((self.status()["state"], self.status()["reason"]), ("排队", "gpu-a100 空卡 0 张，要 1 张"))
+        self.assertEqual(self.fake.started, [])
+        self.request(server="h100")
+        self.run_()
+        self.assertEqual((self.status()["state"], self.status()["reason"]),
+                         ("拒绝", "模板「vllm」只能在 gpu-a100 上跑（那里才有它的环境），server 写了 h100"))
+        self.decision("limits", "采纳", "[gpu-h100 all]")
+        self.request()
+        self.run_()
+        self.assertEqual(self.status()["reason"], "模板「vllm」能用的服务器（gpu-a100）都不在 gpu_limit 里")
+
+    def test_template_servers_in_the_configuration(self):
+        import rbconfig
+        path = os.path.join(self.tmp, "config.json")
+        conf = {"projects_root": self.root, "servers": [{"name": "gpu-a100", "host": "a"}], "services": {"v": {
+            "command": "serve {model}", "health": "http://127.0.0.1:{port}/", "ports": [8771, 8779], "servers": ["gpu-a100"]}}}
+        with open(path, "w") as f:
+            json.dump(conf, f)
+        self.assertEqual(rbconfig.load(path)["services"]["v"]["servers"], ["gpu-a100"])
+        conf["services"]["v"]["servers"] = ["gpu-h100"]
+        with open(path, "w") as f:
+            json.dump(conf, f)
+        with self.assertRaisesRegex(rbconfig.ConfigError, "模板「v」的 servers 要写 servers 里的服务器名（gpu-a100）"):
+            rbconfig.load(path)
+
     def test_hold_while_the_requester_waits_for_approval(self):
         """T5.5"""
         self.fake.state["gpu-a100"]["waiting"] = [{"session": "abc", "project": "proj", "task": "l1", "pid": 1}]
