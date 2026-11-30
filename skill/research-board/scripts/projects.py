@@ -16,6 +16,8 @@ import threading
 import time
 import traceback
 
+import claims
+
 MAX_BODY = 200 * 1024  # bytes of a Markdown file kept in the cache
 HEAD_ROWS = 20         # rows kept from samples.jsonl / probe.jsonl
 MAX_POINTS = 1000      # points kept per metrics.jsonl after downsampling
@@ -281,8 +283,8 @@ def read_figure_head(path, limit=FIGURE_HEAD):
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")  # no leading "_" or "."
 # method/: one file per step of how the method works; tasks/: the work view (what agents do);
 # decisions/: what the user decided (候选 until the user adopts it in the console)
-RECORD_DIRS = ("versions", "tracks", "attempts", "method", "tasks", "decisions")
-SECTIONED = ("attempts", "tasks", "decisions")  # records whose "## " sections are parsed
+RECORD_DIRS = ("versions", "tracks", "attempts", "method", "tasks", "decisions", "questions", "claims")
+SECTIONED = ("attempts", "tasks", "decisions", "claims")  # records whose "## " sections are parsed
 
 TASK_KINDS = ("讨论", "执行", "写作", "分析", "审查", "调试")
 TASK_STATUS = ("待开始", "进行中", "等运行", "等你", "可以继续", "完成", "暂停", "放弃")
@@ -428,6 +430,8 @@ def read_answers(path, limit=20000):
         if isinstance(row, dict) and isinstance(row.get("id"), str):
             out.pop(row["id"], None)
             out[row["id"]] = {k: row.get(k) for k in ("id", "answer", "text", "at", "mode")}
+            # confirming a claim card: what was confirmed (digest) and, when its review had not passed, that the user said so
+            out[row["id"]].update({k: row[k] for k in ("digest", "override", "failed") if k in row})
     return out
 
 
@@ -679,6 +683,28 @@ def scan_project(board, memo=None, new_memo=None):
             bump("runs", run["mtime"])
         runs.append(run)
 
+    # claim cards: each card's samples (claims/<id>.samples.jsonl), compared with the rows its runs kept
+    run_dirs, indexes = {str(r["run"].get("id") or r["id"]): r["dir"] for r in runs}, {}
+
+    def index_of(rid):
+        if rid not in run_dirs:
+            return None
+        if rid not in indexes:
+            rel = run_dirs[rid] + "/samples.jsonl"
+            st = b.stat(rel)
+            indexes[rid] = (b.cached(rel, st, claims.read_sample_index, {}, tag="#index") or {}) if st else {}
+        return indexes[rid]
+
+    for c in records["claims"]:
+        rel = c["file"][:-len(".md")] + ".samples.jsonl"
+        st = b.stat(rel)
+        got = (b.cached(rel, st, claims.read_claim_samples) if st else None) or {"rows": [], "bad": 0}
+        if st:
+            bump("claims", st.st_mtime)
+        c["samples"] = [dict(x, check=claims.check_sample(x, index_of)) for x in got["rows"]]
+        c["samples_bad"] = got["bad"]
+        c["digest"] = claims.claim_digest(c["body"], c["samples"])
+
     # dataset samples: examples/data/<dataset id>.<ext>, one level; one file per dataset
     data_samples, skipped = {}, []
     rank = lambda fn: (os.path.splitext(fn)[0], (DATA_SAMPLE_EXTS + (os.path.splitext(fn)[1].lower(),)).index(os.path.splitext(fn)[1].lower()))
@@ -770,6 +796,13 @@ def scan_project(board, memo=None, new_memo=None):
            "papers": papers["items"], "paper_marks": paper_marks, "data_samples": data_samples, "data_samples_skipped": skipped,
            "updated": updated, "errors": b.errors}
     out.update(records)
+    out["claim_reviews"] = {}
+    for c in records["claims"]:
+        if isinstance(c["meta"].get("id"), str):
+            try:
+                out["claim_reviews"][c["meta"]["id"]] = claims.claim_review(c, out)
+            except Exception as e:  # a review must never break the scan
+                b.errors.append({"file": c["file"], "error": _err(e)})
     try:
         out["checks"] = check_project(out)
     except Exception as e:  # a check must never break the scan
@@ -1100,6 +1133,9 @@ def check_project(d, limit=200):
         add(x["file"], "样例只认 .jsonl / .csv / .tsv / .txt，原样存成这几种之一" if x["why"] == "ext"
             else "「%s」已经有一个样例文件（%s），这个不显示" % (os.path.splitext(os.path.basename(x["file"]))[0], x.get("kept")))
 
+    for where, what in claims.problems(d):
+        add(where, what)
+
     h = ((d.get("project") or {}).get("display") or {}).get("headline")
     if isinstance(h, dict) and h.get("group") and h.get("metric"):
         seen = any(isinstance((r["run"].get("metrics") or {}).get(h["group"]), dict)
@@ -1139,7 +1175,7 @@ def scan_root(root, prev=None, memo=None, new_memo=None, log=None):
 
 def empty_project(name):
     return {"name": name, "project": {}, "plan": None, "versions": [], "tracks": [], "attempts": [], "method": [],
-            "tasks": [], "decisions": [], "runs": [], "example": {"walkthrough": None, "probe_head": []}, "setup": None, "flow": None,
+            "tasks": [], "decisions": [], "questions": [], "claims": [], "claim_reviews": {}, "runs": [], "example": {"walkthrough": None, "probe_head": []}, "setup": None, "flow": None,
             "todos": [], "answers": {}, "marks": {}, "docs": [], "figures": [], "papers": [], "paper_marks": {},
             "data_samples": {}, "data_samples_skipped": [], "checks": [], "updated": {}, "errors": [], "scanned_at": None}
 
@@ -1171,9 +1207,14 @@ def unprocessed_replies(d):
     todos = {str(t.get("id")): t for t in d.get("todos") or []}
     attempts = {a["meta"].get("id"): a for a in d.get("attempts") or [] if isinstance(a["meta"].get("id"), str)}
     decisions = {r["meta"].get("id"): r for r in d.get("decisions") or [] if isinstance(r["meta"].get("id"), str)}
+    cards = {c["meta"].get("id"): c for c in d.get("claims") or [] if isinstance(c["meta"].get("id"), str)}
     out = []
     for rid in d.get("answers") or {}:
-        if rid.startswith("a:"):
+        if rid.startswith("c:"):
+            c = cards.get(rid[2:])
+            if c and c["meta"].get("status") == "待确认":
+                out.append(rid)
+        elif rid.startswith("a:"):
             a = attempts.get(rid[2:])
             if a and a["meta"].get("status") == "待确认":
                 out.append(rid)
@@ -1285,7 +1326,13 @@ def summary(data):
                             "title": m.get("title"), "track": m.get("track"), "proposed": proposed,
                             "conclusion": ((a.get("sections") or {}).get("结论和原因") or "")[:600],
                             "answer": answers.get("a:" + aid) if aid and "结论待确认" in needs else None})
-    return {"name": data.get("name"), "title": p.get("title") or data.get("name"),
+    reviews = data.get("claim_reviews") or {}
+    cards = [{"id": c["meta"]["id"], "line": claims.one_line(c), "question": c["meta"].get("question"),
+              "pass": bool((reviews.get(c["meta"]["id"]) or {}).get("pass")),
+              "failed": [i["label"] for i in (reviews.get(c["meta"]["id"]) or {}).get("items") or [] if not i["ok"]],
+              "answer": answers.get("c:" + c["meta"]["id"])}
+             for c in data.get("claims") or [] if isinstance(c["meta"].get("id"), str) and c["meta"].get("status") == "待确认"]
+    return {"name": data.get("name"), "title": p.get("title") or data.get("name"), "claims_pending": cards,
             "status": p.get("status"), "conclusion": p.get("conclusion"),
             "current_version": p.get("current_version"), "updated": p.get("updated"),
             "mtime": max(times) if times else None, "active_runs": active,

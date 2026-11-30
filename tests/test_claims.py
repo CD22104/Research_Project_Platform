@@ -1,0 +1,302 @@
+"""Questions and claim cards: the pure parts in claims.py. Run: python3 -m unittest -v"""
+import json
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(os.path.dirname(HERE), "skill", "research-board", "scripts"))
+sys.path.insert(0, HERE)
+import claims as C  # noqa: E402
+import projects as P  # noqa: E402
+import treefix  # noqa: E402
+
+FIXTURES = os.path.join(HERE, "fixtures", "projects")
+
+
+def run(rid, status="完成", kind="eval", **metrics):
+    return {"id": rid, "run": {"id": rid, "status": status, "kind": kind, "metrics": {"test": metrics}}}
+
+
+def sample(run_id, sid, role, check="一致"):
+    return {"run": run_id, "id": sid, "role": role, "why": "", "record": {"id": sid}, "check": check}
+
+
+def card(cid="warmup-helps", question="warmup", status="待确认", evidence=("r1", "r2"), samples=None, **sections):
+    secs = {"一句话结论": "预热之后准确率更高。", "依据的比较": "同一套设置，只差预热。",
+            "差多大": "基线 {{run:r1/test/accuracy}}，预热 {{run:r2/test/accuracy}}；预期是高 `1–3%`，落在预期里。",
+            "别的解释": "种子少。", "局限": "只有一个数据集。"}
+    secs.update(sections)
+    body = "\n".join("## %s\n%s" % kv for kv in secs.items())
+    if samples is None:
+        samples = [sample("r1", "s1", "支持"), sample("r2", "s2", "反例"), sample("r2", "s3", "拿不准")]
+    return {"file": "claims/%s.md" % cid, "meta": {"id": cid, "question": question, "status": status, "evidence": list(evidence)},
+            "sections": secs, "body": body, "samples": samples, "samples_bad": 0}
+
+
+PROJECT = {"runs": [run("r1", accuracy=0.79), run("r2", accuracy=0.81), run("r3", status="被中断"), run("smoke1", kind="smoke")],
+           "setup": {"models": [{"id": "m-big", "name": "Big 5.5"}]}}
+
+
+def failed(review):
+    return [i["key"] for i in review["items"] if not i["ok"]]
+
+
+class BareNumbers(unittest.TestCase):
+    def test_measured_numbers_written_by_hand_are_reported(self):
+        self.assertEqual(C.bare_numbers("错放 12%，准确率 0.81 对 0.79"), ["12%", "0.81", "0.79"])
+        self.assertEqual(C.bare_numbers("区间约 8.6%–15.4%"), ["8.6%", "15.4%"])
+
+    def test_what_is_not_reported(self):
+        for text in ("准确率 {{run:r1/test/accuracy}}", "训练 500 步，3 个种子", "2026-11-24 跑的", "预期 `<10%`",
+                     "```\n0.5\n```", "95% 区间", "模型 v1.5 和 small3.5"):
+            self.assertEqual(C.bare_numbers(text), [], text)
+        self.assertEqual(C.bare_numbers("Big 5.5 直接判断", known=["Big 5.5"]), [])
+        self.assertEqual(C.bare_numbers("Big 5.5 直接判断"), ["5.5"])
+
+    def test_run_refs(self):
+        self.assertEqual(C.run_refs("a {{run:r1/test/accuracy}} b {{run:r2/loss}} {{a:x}}"),
+                         [("r1", "test", "accuracy"), ("r2", None, "loss")])
+
+
+class Samples(unittest.TestCase):
+    def test_a_sample_is_compared_with_the_row_the_run_kept(self):
+        rows = [{"id": "s1", "output": "allow", "gold": "block"}, {"id": 2, "output": "x"}]
+        with tempfile.TemporaryDirectory() as tmp:
+            p = os.path.join(tmp, "samples.jsonl")
+            with open(p, "w", encoding="utf-8") as f:
+                f.write("".join(json.dumps(r) + "\n" for r in rows) + "not json\n")
+            index = C.read_sample_index(p)
+        of = {"r1": index, "r2": {}}.get
+        same = {"run": "r1", "id": "s1", "record": {"gold": "block", "id": "s1", "output": "allow"}}   # key order does not matter
+        self.assertEqual(C.check_sample(same, of), "一致")
+        self.assertEqual(C.check_sample({"run": "r1", "id": 2, "record": rows[1]}, of), "一致")
+        self.assertEqual(C.check_sample(dict(same, record={"id": "s1", "output": "block", "gold": "block"}), of), "不一致")
+        self.assertEqual(C.check_sample(dict(same, id="s9"), of), "运行里没留这条")
+        self.assertEqual(C.check_sample(dict(same, run="r2"), of), "运行里没留这条")
+        self.assertEqual(C.check_sample(dict(same, run="r9"), of), "没有这次运行")
+        self.assertEqual(C.check_sample({"run": "r1", "id": "s1", "record": "allow"}, of), "没写清楚")
+
+    def test_reading_a_cards_samples(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = os.path.join(tmp, "c.samples.jsonl")
+            with open(p, "w", encoding="utf-8") as f:
+                f.write('{"run": "r1", "id": "s1", "role": "反例", "why": "w", "record": {"id": "s1"}, "extra": 1}\n\n[1]\nbroken\n')
+            got = C.read_claim_samples(p)
+        self.assertEqual(got, {"rows": [{"run": "r1", "id": "s1", "role": "反例", "why": "w", "record": {"id": "s1"}}], "bad": 2})
+
+
+class Review(unittest.TestCase):
+    def test_a_complete_card_passes(self):
+        r = C.claim_review(card(), PROJECT)
+        self.assertTrue(r["pass"], r)
+        self.assertEqual([i["key"] for i in r["items"]], ["sections", "evidence", "numbers", "samples", "selfcheck"])
+
+    def test_samples(self):
+        no_counter = [sample("r1", "s1", "支持"), sample("r2", "s2", "支持"), sample("r2", "s3", "拿不准")]
+        r = C.claim_review(card(samples=no_counter), PROJECT)
+        self.assertEqual(failed(r), ["samples"])
+        self.assertIn("没有反例", r["items"][3]["note"])
+        self.assertEqual(failed(C.claim_review(card(samples=no_counter[:1] + [sample("r2", "s2", "反例")]), PROJECT)), ["samples"])
+        for check in ("不一致", "运行里没留这条", "没有这次运行", "没写清楚"):
+            got = C.claim_review(card(samples=[sample("r1", "s1", "支持"), sample("r2", "s2", "反例"), sample("r2", "s3", "拿不准", check)]), PROJECT)
+            self.assertEqual(failed(got), ["samples"], check)
+        outside = [sample("r1", "s1", "支持"), sample("r2", "s2", "反例"), sample("r3", "s3", "拿不准")]
+        self.assertIn("不在 evidence 里", C.claim_review(card(samples=outside), PROJECT)["items"][3]["note"])
+
+    def test_numbers_must_come_from_the_evidence_runs(self):
+        r = C.claim_review(card(**{"一句话结论": "预热之后准确率高 2%。"}), PROJECT)
+        self.assertEqual(failed(r), ["numbers"])
+        self.assertIn("2%", r["items"][2]["note"])
+        self.assertEqual(failed(C.claim_review(card(**{"局限": "只有 0.5 的把握。"}), PROJECT)), [])   # only the two strict sections
+        self.assertIn("找不到这个数", C.claim_review(card(**{"依据的比较": "{{run:r1/test/f1}}"}), PROJECT)["items"][2]["note"])
+        self.assertIn("不在 evidence 里", C.claim_review(card(evidence=["r1"]), PROJECT)["items"][2]["note"])
+
+    def test_evidence(self):
+        self.assertEqual(failed(C.claim_review(card(evidence=[]), PROJECT))[0], "evidence")
+        for rid, why in (("r3", "没有跑完"), ("smoke1", "冒烟"), ("r9", "不存在")):
+            self.assertIn(why, C.claim_review(card(evidence=["r1", "r2", rid]), PROJECT)["items"][1]["note"])
+
+    def test_sections_and_selfcheck(self):
+        self.assertEqual(failed(C.claim_review(card(**{"依据的比较": ""}), PROJECT)), ["sections"])
+        self.assertEqual(failed(C.claim_review(card(**{"局限": " "}), PROJECT)), ["selfcheck"])
+        r = C.claim_review(card(**{"差多大": "基线 {{run:r1/test/accuracy}}，预热 {{run:r2/test/accuracy}}。"}), PROJECT)
+        self.assertEqual(failed(r), ["selfcheck"])
+        self.assertIn("预期", r["items"][4]["note"])
+
+    def test_a_card_with_nothing_in_it_does_not_raise(self):
+        r = C.claim_review({"meta": {}}, {})
+        self.assertFalse(r["pass"])
+        self.assertEqual(len(r["items"]), 5)
+
+
+def question(qid, parent=None):
+    return {"file": "questions/%s.md" % qid, "meta": {"id": qid, "title": qid + "？", **({"parent": parent} if parent else {})}}
+
+
+class States(unittest.TestCase):
+    def test_claim_states(self):
+        cs = [card("a", status="起草"), card("b"), card("c"), card("d"), card("old", status="确认"), card("e", status="乱写")]
+        cs[3]["meta"]["replaces"] = ["old"]
+        answers = {"c:c": {"answer": "有意见"}, "c:d": {"answer": "确认"}, "c:a": {"answer": "确认"}}
+        self.assertEqual(C.claim_states(cs, answers),
+                         {"a": "起草", "b": "待确认", "c": "有异议", "d": "确认", "old": "被取代", "e": "起草"})
+
+    def test_question_states(self):
+        qs = [question("root"), question("q-done", "root"), question("q-wait", "root"), question("q-objected", "root"),
+              question("q-stale", "root"), question("q-none", "root"), question("q-draft", "root")]
+        cs = [card("done", "q-done", "确认"), card("gone", "q-done", "确认"), card("next", "q-done", "确认"),
+              card("wait", "q-wait"), card("obj", "q-objected"), card("stale", "q-stale", "确认"), card("draft", "q-draft", "起草")]
+        cs[2]["meta"]["replaces"] = ["gone"]
+        answers = {"c:obj": {"answer": "有意见"}}
+        got = C.question_states(qs, cs, answers, stale={"stale"})
+        self.assertEqual({k: v["status"] for k, v in got.items()},
+                         {"root": "没开始", "q-done": "已回答", "q-wait": "待确认", "q-objected": "有异议", "q-stale": "过期",
+                          "q-none": "没开始", "q-draft": "没开始"})
+        self.assertEqual(got["q-done"]["claims"], ["done", "next"])       # the replaced card is left out
+        self.assertEqual(got["q-done"]["claim"], "next")
+        self.assertEqual((got["q-wait"]["claim"], got["q-none"]["claim"], got["q-draft"]["claims"]), ("wait", None, ["draft"]))
+        self.assertEqual(got["root"]["children"], {"已回答": 1, "待确认": 1, "有异议": 1, "过期": 1, "没开始": 2})
+
+    def test_a_new_card_waiting_shows_before_the_confirmed_one_counts(self):
+        got = C.question_states([question("q")], [card("old", "q", "确认"), card("new", "q")], {})
+        self.assertEqual((got["q"]["status"], got["q"]["claim"]), ("待确认", "old"))
+
+
+class Problems(unittest.TestCase):
+    def project(self, **over):
+        d = {"questions": [question("warmup")], "claims": [card()], "attempts": [], "answers": {}, "runs": PROJECT["runs"]}
+        d.update(over)
+        d["claim_reviews"] = {c["meta"]["id"]: C.claim_review(c, d) for c in d["claims"] if isinstance(c["meta"].get("id"), str)}
+        return d
+
+    def whats(self, **over):
+        return [w for _, w in C.problems(self.project(**over))]
+
+    def test_quiet_when_all_is_well_or_there_is_nothing(self):
+        self.assertEqual(C.problems(self.project()), [])
+        self.assertEqual(C.problems({}), [])
+
+    def test_questions(self):
+        loop = [question("a", "b"), question("b", "a"), question("c", "nowhere"), {"file": "questions/x.md", "meta": {}}]
+        loop[0]["meta"]["status"] = "已回答"
+        whats = " | ".join(self.whats(questions=loop, claims=[]))
+        for part in ("绕成了一圈", "parent「nowhere」", "没有 id", "子问题不写 status"):
+            self.assertIn(part, whats)
+        att = {"file": "attempts/a.md", "meta": {"id": "a", "questions": ["warmup", "typo"]}}
+        self.assertEqual(self.whats(attempts=[att]), ["questions 里的「typo」不是 questions/ 里的子问题"])
+
+    def test_claims(self):
+        c = card(question="nowhere")
+        c["meta"].update(replaces=["ghost"], data_version="v2")
+        whats = " | ".join(self.whats(claims=[c]))
+        for part in ("question「nowhere」", "replaces 里的结论「ghost」", "不用写 data_version"):
+            self.assertIn(part, whats)
+
+    def test_only_the_user_confirms(self):
+        self.assertIn("没有用户对它的确认记录", " | ".join(self.whats(claims=[card(status="确认")])))
+        c = card(status="确认")
+        c["digest"] = C.claim_digest(c["body"], c["samples"])
+        ok = {"c:warmup-helps": {"answer": "确认", "digest": c["digest"]}}
+        self.assertEqual(self.whats(claims=[c], answers=ok), [])
+        c2 = dict(c, digest=C.claim_digest(c["body"] + "\n改了一句", c["samples"]))
+        self.assertIn("被改过", " | ".join(self.whats(claims=[c2], answers=ok)))
+
+    def test_a_waiting_card_that_fails_its_review_is_reported(self):
+        whats = self.whats(claims=[card(samples=[])])
+        self.assertEqual(len(whats), 1)
+        self.assertIn("检查没过（样本原文", whats[0])
+        self.assertEqual(self.whats(claims=[card(status="起草", samples=[])]), [])   # a draft is not held to it yet
+
+    def test_the_digest_ignores_the_field_block_but_not_the_samples(self):
+        c = card()
+        self.assertEqual(C.claim_digest(c["body"], c["samples"]), C.claim_digest(c["body"] + "\n", [dict(s, check="?") for s in c["samples"]]))
+        self.assertNotEqual(C.claim_digest(c["body"], c["samples"]), C.claim_digest(c["body"], c["samples"][:2]))
+
+
+class Scan(unittest.TestCase):
+    """Questions and claim cards as the scanner reads them from a board/ directory."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.board = treefix.make_tree(self.tmp)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def scan(self):
+        return P.scan_root(self.tmp)["tree"]
+
+    def test_a_project_without_questions_or_claims_is_read_as_before(self):
+        d = P.scan_root(FIXTURES)["demo"]
+        self.assertEqual((d["questions"], d["claims"], d["claim_reviews"]), ([], [], {}))
+        self.assertFalse([c for c in d["checks"] if c["where"].startswith(("questions/", "claims/"))])
+        self.assertEqual(P.summary(d)["claims_pending"], [])
+        self.assertEqual((P.empty_project("x")["questions"], P.empty_project("x")["claims"]), ([], []))
+
+    def test_the_tree_project(self):
+        d = self.scan()
+        self.assertEqual((d["errors"], d["checks"]), ([], []))
+        self.assertEqual(sorted(q["meta"]["id"] for q in d["questions"]), ["length", "stable", "warmup"])
+        card = d["claims"][0]
+        self.assertEqual([(s["id"], s["role"], s["check"]) for s in card["samples"]],
+                         [("s1", "支持", "一致"), ("s2", "反例", "一致"), ("s3", "拿不准", "一致")])
+        self.assertTrue(d["claim_reviews"]["warmup-helps"]["pass"])
+        self.assertEqual(P.summary(d)["claims_pending"],
+                         [{"id": "warmup-helps", "line": "加预热之后准确率更高。", "question": "warmup", "pass": True, "failed": [], "answer": None}])
+        self.assertIn("claims", d["updated"])
+        self.assertIn("questions", d["updated"])
+
+    def test_a_sample_that_differs_from_the_run_fails_the_review_and_is_reported(self):
+        rows = [dict(s) for s in treefix.CARD_SAMPLES]
+        rows[1] = dict(rows[1], record=dict(rows[1]["record"], output="a"))          # tidied up by hand
+        rows[2] = dict(rows[2], id="s77", record=dict(rows[2]["record"], id="s77"))  # a row the run did not keep
+        treefix.add_card(self.board, "warmup-helps", samples=rows)
+        d = self.scan()
+        self.assertEqual([s["check"] for s in d["claims"][0]["samples"]], ["一致", "不一致", "运行里没留这条"])
+        self.assertFalse(d["claim_reviews"]["warmup-helps"]["pass"])
+        whats = [c["what"] for c in d["checks"] if c["where"] == "claims/warmup-helps.md"]
+        self.assertEqual(len(whats), 1)
+        self.assertIn("和运行里的原文不一致", whats[0])
+        self.assertIn("运行里没留这条", whats[0])
+        self.assertEqual(P.summary(d)["claims_pending"][0]["failed"], ["样本原文（至少 3 条，含反例）"])
+
+    def test_a_card_without_a_samples_file(self):
+        treefix.add_card(self.board, "bare", samples=None)
+        d = self.scan()
+        card = next(c for c in d["claims"] if c["meta"]["id"] == "bare")
+        self.assertEqual((card["samples"], card["samples_bad"]), ([], 0))
+        self.assertFalse(d["claim_reviews"]["bare"]["pass"])
+
+    def test_scanning_never_writes_to_a_card(self):
+        files = [os.path.join(self.board, "claims", f) for f in sorted(os.listdir(os.path.join(self.board, "claims")))]
+        def state():
+            out = []
+            for f in files:
+                with open(f, "rb") as fh:
+                    out.append((fh.read(), os.stat(f).st_mtime_ns))
+            return out
+        before = state()
+        self.scan()
+        self.assertEqual(before, state())
+        self.assertEqual(sorted(os.listdir(os.path.join(self.board, "claims"))), ["warmup-helps.md", "warmup-helps.samples.jsonl"])
+
+    def test_replies_to_cards(self):
+        row = {"id": "c:warmup-helps", "answer": "确认", "text": "照样确认：先用着", "at": "2026-11-30T01:00:00Z", "by": "console",
+               "digest": "abc", "override": True, "failed": ["samples"]}
+        with open(os.path.join(self.board, "answers.jsonl"), "w", encoding="utf-8") as f:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n" + json.dumps({"id": "t1", "answer": "好", "text": "", "at": "x"}) + "\n")
+        d = self.scan()
+        got = d["answers"]["c:warmup-helps"]
+        self.assertEqual((got["digest"], got["override"], got["failed"]), ("abc", True, ["samples"]))
+        self.assertEqual(sorted(d["answers"]["t1"]), ["answer", "at", "id", "mode", "text"])      # other replies keep their shape
+        self.assertEqual(P.unprocessed_replies(d), ["c:warmup-helps"])
+        self.assertIn("被改过", " | ".join(c["what"] for c in d["checks"]))                        # the digest is not this card's
+        treefix.add_card(self.board, "warmup-helps", status="确认")
+        self.assertEqual(P.unprocessed_replies(self.scan()), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
