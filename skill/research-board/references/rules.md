@@ -161,3 +161,8 @@
 - 文档：`references/board-format.md`「测出来的数一律写成 `{{run:<运行编号>/<分组>/<指标>}}`，并且只引用 `evidence` 里的运行」「从那次运行的 `samples.jsonl` 里原样复制整行，不改写、不删字段」
 - 代码：`scripts/claims.py` 的 `bare_numbers`、`check_sample`、`claim_review`
 - 测试：`tests/test_claims.py` 的 `test_numbers_must_come_from_the_evidence_runs`、`test_a_sample_is_compared_with_the_row_the_run_kept`、`test_a_sample_that_differs_from_the_run_fails_the_review_and_is_reported`
+
+### R32 写了图表说明的图要有对照组和误差范围，数从运行记录实时算
+- 文档：`references/board-format.md`「图里必须有对照组和误差范围」「误差范围不用写，程序算」
+- 代码：`scripts/charts.py` 的 `chart_data`、`rule_problems`
+- 测试：`tests/test_charts.py` 的 `test_no_range_and_no_control_group_are_said`、`test_runs_in_a_cell_give_their_mean_and_range`；`tests/test_claims.py` 的 `test_chart`

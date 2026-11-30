@@ -382,7 +382,7 @@ class Pages(unittest.TestCase):
         d = self.m("p_road_a")
         self.assertIn('版本 v1</a> <span class="small">›</span> <a href="#/p/demo/flow/t%3At-lr">学习率调度</a>', d)
         heads = re.findall(r'<div class="sec[^"]*"><h3>(.*?)</h3>', d)
-        self.assertEqual([re.sub(r"<.*", "", h).strip() for h in heads[:4]], ["发生了什么", "一个例子", "数据", "结论和原因"])
+        self.assertEqual([re.sub(r"<.*", "", h).strip() for h in heads[:4]], ["发生了什么", "一个例子", "总体图", "数据"])   # the chart is drawn from the runs, before their table
         self.assertIn('<div class="onepager"><div class="oprow op-想回答"><span class="opk">想回答</span>', d)   # the 一页纸 first
         self.assertIn('<div class="oprow op-所以"><span class="opk">所以</span><div class="opv">预热有用，并入主线。</div>', d)
         self.assertIn('<abbr class="term" title="训练刚开始的几百步把学习率从很小慢慢调到目标值。">预热</abbr>', d)   # terms explained once
@@ -812,7 +812,7 @@ def make_tree(root):
 TREE_ROUTES = {"home": "#/p/tree/home", "tree": "#/p/tree/tree", "q": "#/p/tree/tree/q:warmup", "root": "#/p/tree/tree/q:stable",
                "card": "#/p/tree/tree/c:warmup-helps", "thin": "#/p/tree/tree/c:thin", "ghost": "#/p/tree/tree/c:ghost",
                "attempt": "#/p/tree/flow/a:2026-11-10-warmup", "attempt_via": "#/p/tree/flow/a:2026-11-10-warmup?q=warmup&c=warmup-helps",
-               "run": "#/p/tree/runs/r2?c=warmup-helps", "todo": "#/todo", "overview": "#/overview",
+               "run": "#/p/tree/runs/r2?c=warmup-helps", "run_sample": "#/p/tree/runs/r2?c=warmup-helps&sid=s2", "todo": "#/todo", "overview": "#/overview",
                "old_home": "#/p/demo/home", "old_tree": "#/p/demo/tree", "old_attempt": "#/p/demo/flow/a:2026-11-10-lr-sweep"}
 TREE_CLICKS = """<script>
 const wait = ms => new Promise(r => setTimeout(r, ms));
@@ -905,7 +905,7 @@ class Tree(unittest.TestCase):
         self.assertIn("训练开头为什么不稳？", c)                                  # the way back up
         self.assertIn("预热能不能稳住开头？", c)
         nums = re.findall(r'<td class="num">([^<]+)</td>', c)
-        self.assertEqual(nums, ["0.7900", "0.8100"])                               # read from the run records
+        self.assertEqual(nums, ["0.7900", "0.8100", "0.7900", "0.8100"])           # the chart's table, then the numbers the text cites: all read from the run records
         self.assertIn('<a class="ref" href="#/p/tree/runs/r1"', c)                # and the text cites them
         self.assertEqual(re.findall(r'<div class="csample"><div class="m1"><span class="pill t-\w+">([^<]+)</span>', c), ["支持", "反例", "拿不准"])
         self.assertEqual(c.count("和运行里的原文一致"), 3)
@@ -913,10 +913,33 @@ class Tree(unittest.TestCase):
         self.assertIn('href="#/p/tree/flow/a%3A2026-11-10-warmup?q=warmup&amp;c=warmup-helps"', c)
         self.assertIn('href="#/p/tree/runs/r2?q=warmup&amp;c=warmup-helps"', c)
         self.assertEqual(re.findall(r'<button class="opt[^"]*" data-opt="([^"]+)"', c), ["确认", "有意见"])
-        self.assertEqual(c.count('<li class="ok">'), 5)
+        self.assertEqual(c.count('<li class="ok">'), 6)
         self.assertIn('<span class="k">想回答</span>预热有没有用？', c)            # the attempt has no 所以 yet: not passed off as one
         self.assertIn("别的解释", t)
         self.assertIn("找不到「c:ghost」", self.m("ghost"))
+
+    def test_the_chart_and_its_table_are_the_same_numbers(self):
+        c = self.m("card")
+        plot = re.search(r'<div class="plot">.*?</svg>', c, re.S).group(0)
+        self.assertIn("<b>预热对准确率的影响</b>", plot)
+        self.assertIn("纵轴：准确率（越高越好） · 测试集 · 横轴：warmup", plot)
+        marks = re.findall(r'<a href="([^"]+)" class="pm" data-runs="([^"]+)"><title>([^<]+)</title>', plot)
+        self.assertEqual([(h, r) for h, r, _ in marks], [("#/p/tree/runs/r1?q=warmup&amp;c=warmup-helps", "r1"), ("#/p/tree/runs/r2?q=warmup&amp;c=warmup-helps", "r2")])
+        self.assertEqual(marks[0][2], "off（对照组）：0.7900（0.7002–0.8583，95% 区间（按条数算）） · 运行 r1")   # a mark leads to its run and says its number
+        self.assertEqual((plot.count('<path class="pbase"'), plot.count('style="fill:var(--s1)"'), plot.count('class="pw"')), (1, 1, 2))   # the control is grey
+        self.assertIn("<span><i class=\"pbase\"></i>对照组</span>", plot)
+        table = re.search(r'<table class="mt plott">.*?</table>', c, re.S).group(0)
+        rows = [re.sub(r"<[^>]+>", "|", r) for r in re.findall(r"<tr><td>.*?</tr>", table)]
+        self.assertIn("0.7900", rows[0])
+        self.assertIn("0.7002–0.8583", rows[0])
+        self.assertIn("0.8100", rows[1])
+        self.assertIn('<span class="tag2">对照</span>', table)
+        self.assertNotIn("```chart", c)                                          # the description itself is not shown as text
+        a = self.m("attempt")
+        self.assertIn("按运行记录自动画的", a)                                   # an attempt nobody described a chart for
+        self.assertIn('<details class="pnums"', a)
+        self.assertEqual(len(re.findall(r'class="pm" data-runs="r[12]"', a)), 2)
+        self.assertNotIn('class="plot"', self.m("old_home"))
 
     def test_a_card_that_fails_its_review(self):
         c, t = self.m("thin"), self.text("thin")
@@ -940,6 +963,16 @@ class Tree(unittest.TestCase):
         path = re.search(r'<div class="crumbs qpath">(.*?)</div>', r, re.S).group(1)
         self.assertEqual(re.sub(r"<[^>]+>", "", path).split(" › "),
                          ["问题树项目", "训练开头为什么不稳？", "预热能不能稳住开头？", "结论：加预热之后准确率更高。", "预热能否稳住训练", "运行 r2"])
+
+    def test_a_run_page_lets_you_read_its_samples(self):
+        r = self.m("run")
+        self.assertIn("这次运行留下 3 条，显示第 1–3 条", r)
+        self.assertEqual(re.findall(r'data-sbk="gold" data-sbv="(\w)">\w <span class="small">(\d)</span>', r), [("a", "2"), ("b", "1")])   # fields with few values filter
+        one = self.m("run_sample")                                                # the way in from a card's sample
+        self.assertIn("符合条件的 1 条", one)
+        self.assertIn('class="chip on" data-sb="tree|r2" data-sbk="id" data-sbv="s2"', one)
+        self.assertEqual(len(re.findall(r"<tr><td>s\d</td>", one)), 1)
+        self.assertIn('href="#/p/tree/runs/r2?c=warmup-helps&amp;sid=s2"', self.m("card"))
 
     def test_cards_wait_on_the_todo_and_today_pages(self):
         self.assertIn("结论「加预热之后准确率更高。」", self.text("todo"))

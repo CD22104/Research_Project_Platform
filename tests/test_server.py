@@ -515,3 +515,14 @@ class Cards(ServerCase):
         self.assertEqual(self.answer("draft", "确认")[0], 404)                 # a draft is not up for confirmation
         self.assertEqual(self.answer("ghost", "确认")[0], 404)
         self.assertEqual(self.answer("thin", "确认", "x", override="yes")[0], 400)
+
+    def test_5_browsing_a_runs_samples(self):
+        got = self.get_json("/api/samples/tree/r2")
+        self.assertEqual((got["total"], got["matched"], [r["id"] for r in got["rows"]]), (3, 3, ["s1", "s2", "s3"]))
+        self.assertEqual(got["facets"]["gold"], [["a", 2], ["b", 1]])
+        got = self.get_json("/api/samples/tree/r2?where=gold%3Aa&offset=1&limit=1")
+        self.assertEqual((got["matched"], got["offset"], [r["id"] for r in got["rows"]]), (2, 1, ["s2"]))
+        got = self.get_json("/api/samples/tree/r2?where=id%3As3%3Bgold%3Ab")
+        self.assertEqual([r["id"] for r in got["rows"]], ["s3"])
+        for bad in ("/api/samples/tree/r9", "/api/samples/nope/r2", "/api/samples/tree/..", "/api/samples/tree/r2?offset=x"):
+            self.assertEqual(self.get(bad)[0], 404, bad)

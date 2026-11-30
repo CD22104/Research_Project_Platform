@@ -11,6 +11,8 @@
   --free:#2a9d4b; --free-bg:#e3f4e6; --busy:#c47a17; --busy-bg:#fbf0dc;
   --full:#cc3f3f; --full-bg:#fae6e4; --accent:#11695a; --accent-bg:#e0efe9; --track:#e6ebe6;
   --part:#857a12; --part-bg:#f3efd2; --hover:#edf2ee; --bar:#8db9a6;
+  /* series colours of charts: a fixed order, a value keeps its slot; the dark steps are chosen, not flipped */
+  --s1:#2a78d6; --s2:#eb6834; --s3:#1baf7a; --s4:#eda100; --s5:#e87ba4; --s6:#008300; --s7:#6250d6; --s8:#e34948;
 }
 @media (prefers-color-scheme: dark){
   :root{
@@ -18,6 +20,7 @@
     --free:#5acb7c; --free-bg:#16311f; --busy:#e3a548; --busy-bg:#3a2c12;
     --full:#ef6b6b; --full-bg:#3d1c1c; --accent:#4fbf9f; --accent-bg:#15302a; --track:#252e28;
     --part:#cdbd4c; --part-bg:#33301a; --hover:#1f2822; --bar:#4d7a68;
+    --s1:#3987e5; --s2:#d95926; --s3:#199e70; --s4:#c98500; --s5:#d55181; --s6:#0ca30c; --s7:#9085e9; --s8:#e66767;
   }
 }
 *{box-sizing:border-box}
@@ -412,6 +415,30 @@ details.mpart>summary{cursor:pointer}
 .xrow .m1 a{color:var(--text)}
 .xrow .m2{font-size:13px;margin-top:3px}
 .xrow .m4{margin-top:4px;color:var(--muted)}
+/* ---------- charts drawn from run records (B.plot) */
+.plot{margin:8px 0 4px}
+.plot .ph{font-size:14px}
+.plot svg{display:block;width:100%;max-width:580px;height:auto}
+.plot .pfacets{display:flex;flex-wrap:wrap;gap:6px 18px}
+.plot .pf{flex:1 1 300px;min-width:0;max-width:580px}
+.plot .pg{stroke:var(--line);stroke-width:1} .plot .pg.zero{stroke:var(--muted)}
+.plot .pt,.plot .px{font-size:11px;fill:var(--muted)} .plot .pl{font-size:11px;fill:var(--text)}
+.plot .pw{stroke:var(--text);stroke-width:1.5;fill:none}
+.plot .pline{fill:none;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
+.plot .pd{stroke:var(--card);stroke-width:2}
+.plot .pbase{fill:var(--muted);fill-opacity:.55}
+.plot .phit{fill:transparent}
+.plot a.pm:hover path:not(.pw),.plot a.pm:hover .pd{filter:brightness(1.15)}
+.plot a.pm[href]{cursor:pointer}
+.plegend{display:flex;flex-wrap:wrap;gap:2px 14px;font-size:12px;color:var(--text);margin:4px 0}
+.plegend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px}
+.plegend i.pbase{background:var(--muted);opacity:.55}
+.plegend i.pwk{width:2px;height:12px;border-radius:0;background:var(--text);margin:0 9px 0 4px;vertical-align:-2px}
+.plot .pwarn{color:var(--busy)}
+table.plott td .small{margin-left:4px}
+table.sbt td{white-space:pre-wrap;overflow-wrap:anywhere;max-width:420px;vertical-align:top}
+.sbf{margin:3px 0;align-items:center} .sbnav{display:flex;gap:14px;margin-top:4px}
+details.pnums>summary{cursor:pointer;font-size:12px;color:var(--accent);padding:2px 0}
 /* ---------- question tree, claim cards */
 .qtree .qrow .m2 .small{margin-left:6px}
 .qpath{color:var(--muted)}

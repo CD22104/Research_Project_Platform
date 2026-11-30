@@ -16,6 +16,7 @@ import threading
 import time
 import traceback
 
+import charts
 import claims
 
 MAX_BODY = 200 * 1024  # bytes of a Markdown file kept in the cache
@@ -796,6 +797,20 @@ def scan_project(board, memo=None, new_memo=None):
            "papers": papers["items"], "paper_marks": paper_marks, "data_samples": data_samples, "data_samples_skipped": skipped,
            "updated": updated, "errors": b.errors}
     out.update(records)
+    # charts: a claim card draws from its evidence runs, an attempt from its own runs; an attempt nobody
+    # described a chart for gets the automatic ones
+    try:
+        by_id = {str(r["run"].get("id") or r["id"]): r for r in runs}
+        for c in records["claims"]:
+            mine = [by_id[e] for e in _list(c["meta"].get("evidence")) if isinstance(e, str) and e in by_id]
+            c["charts"] = [charts.chart_data(s, mine, out) for s in charts.parse_chart_specs(c["body"])]
+        for a in records["attempts"]:
+            aid, listed = a["meta"].get("id"), {str(x) for x in _list(a["meta"].get("runs"))}
+            mine = [r for rid, r in by_id.items() if (isinstance(aid, str) and r["run"].get("attempt") == aid) or rid in listed]
+            specs = charts.parse_chart_specs(a["body"])
+            a["charts"] = [dict(charts.chart_data(s, mine, out), auto=not specs) for s in (specs or charts.auto_specs(mine, out))]
+    except Exception as e:  # a chart must never break the scan
+        b.errors.append({"file": "(图表)", "error": _err(e)})
     out["claim_reviews"] = {}
     for c in records["claims"]:
         if isinstance(c["meta"].get("id"), str):
@@ -1135,6 +1150,11 @@ def check_project(d, limit=200):
 
     for where, what in claims.problems(d):
         add(where, what)
+    for a in d["attempts"]:   # charts someone described in an attempt (the automatic ones are nobody's to fix)
+        for i, ch in enumerate(a.get("charts") or [], 1):
+            if not ch.get("auto"):
+                for msg in (ch.get("problems") or []) + charts.rule_problems(ch):
+                    add(a["file"], "图 %d：%s" % (i, msg))
 
     h = ((d.get("project") or {}).get("display") or {}).get("headline")
     if isinstance(h, dict) and h.get("group") and h.get("metric"):
@@ -1446,6 +1466,62 @@ class ProjectCache:
 
     def reload_answers(self, name):
         self.reload(name, "answers")
+
+
+BROWSE_ROWS = 100         # sample rows returned by one request
+BROWSE_SCAN = 200000      # rows of a samples.jsonl looked through for one request
+BROWSE_CELL = 20000       # characters of one text value sent to the page
+FACET_VALUES = 12         # a field with at most this many different short values can be filtered by
+
+
+def run_samples_path(root, name, run_dir):
+    """Real path of board/<run_dir>/samples.jsonl of a project, or None (missing, not a file, or leading out of board/)."""
+    if not valid_name(name) or not isinstance(run_dir, str) or not re.match(r"^runs/[^/\\\0]+$", run_dir) or run_dir.endswith(("/.", "/..")):
+        return None
+    board = os.path.realpath(os.path.join(root, name, "board"))
+    full = os.path.realpath(os.path.join(board, run_dir, "samples.jsonl"))
+    return full if full.startswith(board + os.sep) and os.path.isfile(full) else None
+
+
+def browse_samples(path, offset=0, limit=50, where=()):
+    """One page of a run's samples.jsonl, for reading the samples behind a number.
+
+    where  [(field, text)]: keeps rows whose top-level field, as text, equals it
+    -> {"rows": [row], "offset", "matched", "total", "facets": {field: [[text, count]]}}
+    facets are the fields worth filtering by (2 to FACET_VALUES different short values over the whole
+    file). Rows are as stored; only a very long text value is cut, and says so.
+    """
+    as_text = lambda v: v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
+    where = [(str(k), str(v)) for k, v in where or []]
+    offset, limit = max(0, int(offset)), max(1, min(int(limit), BROWSE_ROWS))
+    rows, matched, total, seen = [], 0, 0, {}
+    for i, line in enumerate(_complete_lines(path)):
+        if i >= BROWSE_SCAN:
+            break
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            row = {"_raw": line.decode("utf-8", "replace").rstrip("\n")}
+        if not isinstance(row, dict):
+            row = {"_raw": as_text(row)}
+        total += 1
+        for k, v in row.items():
+            vals = seen.setdefault(k, {})
+            if vals is not None:
+                t = as_text(v)
+                if isinstance(v, (dict, list)) or len(t) > 40 or (t not in vals and len(vals) >= FACET_VALUES):
+                    seen[k] = None   # free text, nested, or too many values: not a filter
+                else:
+                    vals[t] = vals.get(t, 0) + 1
+        if all(k in row and as_text(row[k]) == v for k, v in where):
+            if offset <= matched < offset + limit:
+                rows.append({k: (v[:BROWSE_CELL] + "…（共 %d 字，这里只显示前 %d 字）" % (len(v), BROWSE_CELL)) if isinstance(v, str) and len(v) > BROWSE_CELL else v
+                             for k, v in row.items()})
+            matched += 1
+    facets = {k: sorted(v.items(), key=lambda kv: -kv[1]) for k, v in seen.items() if v is not None and 2 <= len(v)}
+    return {"rows": rows, "offset": offset, "matched": matched, "total": total, "facets": facets}
 
 
 def safe_board_file(root, name, relpath):

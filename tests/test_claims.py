@@ -24,7 +24,11 @@ def sample(run_id, sid, role, check="一致"):
     return {"run": run_id, "id": sid, "role": role, "why": "", "record": {"id": sid}, "check": check}
 
 
-def card(cid="warmup-helps", question="warmup", status="待确认", evidence=("r1", "r2"), samples=None, **sections):
+GOOD_CHART = {"type": "bar", "problems": [], "series": [], "has_baseline": True, "has_error": True,
+              "cells": [{"x": "off", "color": None, "err": "binomial", "baseline": True}, {"x": "on", "color": None, "err": "binomial", "baseline": False}]}
+
+
+def card(cid="warmup-helps", question="warmup", status="待确认", evidence=("r1", "r2"), samples=None, charts=None, **sections):
     secs = {"一句话结论": "预热之后准确率更高。", "依据的比较": "同一套设置，只差预热。",
             "差多大": "基线 {{run:r1/test/accuracy}}，预热 {{run:r2/test/accuracy}}；预期是高 `1–3%`，落在预期里。",
             "别的解释": "种子少。", "局限": "只有一个数据集。"}
@@ -33,7 +37,7 @@ def card(cid="warmup-helps", question="warmup", status="待确认", evidence=("r
     if samples is None:
         samples = [sample("r1", "s1", "支持"), sample("r2", "s2", "反例"), sample("r2", "s3", "拿不准")]
     return {"file": "claims/%s.md" % cid, "meta": {"id": cid, "question": question, "status": status, "evidence": list(evidence)},
-            "sections": secs, "body": body, "samples": samples, "samples_bad": 0}
+            "sections": secs, "body": body, "samples": samples, "samples_bad": 0, "charts": [GOOD_CHART] if charts is None else charts}
 
 
 PROJECT = {"runs": [run("r1", accuracy=0.79), run("r2", accuracy=0.81), run("r3", status="被中断"), run("smoke1", kind="smoke")],
@@ -92,19 +96,33 @@ class Review(unittest.TestCase):
     def test_a_complete_card_passes(self):
         r = C.claim_review(card(), PROJECT)
         self.assertTrue(r["pass"], r)
-        self.assertEqual([i["key"] for i in r["items"]], ["sections", "evidence", "numbers", "samples", "selfcheck"])
+        self.assertEqual([i["key"] for i in r["items"]], ["sections", "evidence", "numbers", "chart", "samples", "selfcheck"])
+
+    def test_chart(self):
+        r = C.claim_review(card(charts=[]), PROJECT)
+        self.assertEqual(failed(r), ["chart"])
+        self.assertIn("没有图表说明", r["items"][3]["note"])
+        bare = dict(GOOD_CHART, has_baseline=False, has_error=False, cells=[dict(c, err=None, baseline=False) for c in GOOD_CHART["cells"]])
+        note = C.claim_review(card(charts=[GOOD_CHART, bare]), PROJECT)["items"][3]["note"]
+        self.assertIn("图 2：没有对照组", note)
+        self.assertIn("图 2：没有误差范围：off、on", note)
+        self.assertNotIn("图 1", note)
+        curve = {"type": "line", "x": "step", "problems": [], "series": [{"run": "r1"}], "cells": []}
+        self.assertIn("只有训练曲线", C.claim_review(card(charts=[curve]), PROJECT)["items"][3]["note"])
+        self.assertEqual(failed(C.claim_review(card(charts=[curve, GOOD_CHART]), PROJECT)), [])
+        self.assertIn("图 1：坏了", C.claim_review(card(charts=[dict(GOOD_CHART, problems=["坏了"])]), PROJECT)["items"][3]["note"])
 
     def test_samples(self):
         no_counter = [sample("r1", "s1", "支持"), sample("r2", "s2", "支持"), sample("r2", "s3", "拿不准")]
         r = C.claim_review(card(samples=no_counter), PROJECT)
         self.assertEqual(failed(r), ["samples"])
-        self.assertIn("没有反例", r["items"][3]["note"])
+        self.assertIn("没有反例", r["items"][4]["note"])
         self.assertEqual(failed(C.claim_review(card(samples=no_counter[:1] + [sample("r2", "s2", "反例")]), PROJECT)), ["samples"])
         for check in ("不一致", "运行里没留这条", "没有这次运行", "没写清楚"):
             got = C.claim_review(card(samples=[sample("r1", "s1", "支持"), sample("r2", "s2", "反例"), sample("r2", "s3", "拿不准", check)]), PROJECT)
             self.assertEqual(failed(got), ["samples"], check)
         outside = [sample("r1", "s1", "支持"), sample("r2", "s2", "反例"), sample("r3", "s3", "拿不准")]
-        self.assertIn("不在 evidence 里", C.claim_review(card(samples=outside), PROJECT)["items"][3]["note"])
+        self.assertIn("不在 evidence 里", C.claim_review(card(samples=outside), PROJECT)["items"][4]["note"])
 
     def test_numbers_must_come_from_the_evidence_runs(self):
         r = C.claim_review(card(**{"一句话结论": "预热之后准确率高 2%。"}), PROJECT)
@@ -124,12 +142,12 @@ class Review(unittest.TestCase):
         self.assertEqual(failed(C.claim_review(card(**{"局限": " "}), PROJECT)), ["selfcheck"])
         r = C.claim_review(card(**{"差多大": "基线 {{run:r1/test/accuracy}}，预热 {{run:r2/test/accuracy}}。"}), PROJECT)
         self.assertEqual(failed(r), ["selfcheck"])
-        self.assertIn("预期", r["items"][4]["note"])
+        self.assertIn("预期", r["items"][5]["note"])
 
     def test_a_card_with_nothing_in_it_does_not_raise(self):
         r = C.claim_review({"meta": {}}, {})
         self.assertFalse(r["pass"])
-        self.assertEqual(len(r["items"]), 5)
+        self.assertEqual(len(r["items"]), 6)
 
 
 def question(qid, parent=None):
@@ -257,6 +275,27 @@ class Scan(unittest.TestCase):
                          [{"id": "warmup-helps", "line": "加预热之后准确率更高。", "question": "warmup", "pass": True, "failed": [], "answer": None}])
         self.assertIn("claims", d["updated"])
         self.assertIn("questions", d["updated"])
+
+    def test_charts_are_drawn_from_the_runs(self):
+        d = self.scan()
+        ch = d["claims"][0]["charts"][0]
+        self.assertEqual([(c["x"], c["value"], c["err"], c["baseline"], c["runs"]) for c in ch["cells"]],
+                         [("off", 0.79, "binomial", True, ["r1"]), ("on", 0.81, "binomial", False, ["r2"])])
+        self.assertEqual((ch["title"], ch["problems"]), ("预热对准确率的影响", []))
+        auto = d["attempts"][0]["charts"]                                     # nobody described one for the attempt
+        self.assertEqual([(c["auto"], c["x"], c["y"], len(c["cells"])) for c in auto], [(True, "warmup", "accuracy", 2)])
+        path = os.path.join(self.board, "attempts", "2026-11-10-warmup.md")
+        with open(path, "a", encoding="utf-8") as f:
+            f.write('\n## 结果\n```chart\n{"y": "accuracy", "x": "warmup", "kind": "bar"}\n```\n')
+        d = self.scan()
+        self.assertFalse(d["attempts"][0]["charts"][0]["auto"])
+        whats = [c["what"] for c in d["checks"] if c["where"] == "attempts/2026-11-10-warmup.md"]
+        self.assertEqual(len(whats), 2, whats)                                # a described chart is held to the rules
+        self.assertIn("图 1：不认识的项：kind", whats[0])
+        self.assertIn("图 1：没有对照组", whats[1])
+        demo = P.scan_root(FIXTURES)["demo"]
+        self.assertEqual(demo["errors"], [e for e in demo["errors"] if e["file"] != "(图表)"])
+        self.assertTrue(all(c["auto"] for a in demo["attempts"] for c in a["charts"]))
 
     def test_a_sample_that_differs_from_the_run_fails_the_review_and_is_reported(self):
         rows = [dict(s) for s in treefix.CARD_SAMPLES]

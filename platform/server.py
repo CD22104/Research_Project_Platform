@@ -16,7 +16,7 @@ import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 HERE = os.path.dirname(os.path.abspath(__file__))      # platform/: the console and its web files
 REPO = os.path.dirname(HERE)                           # the repository; runtime files (run/, state/, server.log) live here
@@ -470,6 +470,24 @@ def api_project(name):
     return out
 
 
+def api_samples(rest, query):
+    """A page of the samples a run kept (board/runs/<run>/samples.jsonl), read when asked for: /api/samples/<project>/<run>
+    ?offset=&limit=&where=field:value;field:value (each part URI-encoded). Read-only; None when there is nothing to read."""
+    name, _, rid = rest.partition("/")
+    snap, _ = project_cache.snapshot()
+    data = snap.get(name) if projects.valid_name(name) else None
+    run = next((r for r in (data or {}).get("runs") or [] if str((r.get("run") or {}).get("id") or r.get("id")) == rid), None)
+    path = projects.run_samples_path(PROJECTS_ROOT, name, run["dir"]) if run else None
+    if path is None:
+        return None
+    first = lambda k, default: (query.get(k) or [default])[0]
+    where = [tuple(unquote(x) for x in part.split(":", 1)) for part in first("where", "").split(";") if ":" in part]
+    try:
+        return projects.browse_samples(path, int(first("offset", "0")), int(first("limit", "50")), where)
+    except (ValueError, OSError):
+        return None
+
+
 def api_sessions():
     """Claude sessions on this machine with the project and task card each one works on (metadata only)."""
     snap = session_watch.snapshot()
@@ -557,6 +575,12 @@ class Handler(BaseHTTPRequestHandler):
             data = api_project(path[len("/api/project/"):])
             if data is None:
                 self.send(404, "text/plain", b"no such project")
+            else:
+                self.send_json(data)
+        elif path.startswith("/api/samples/"):
+            data = api_samples(path[len("/api/samples/"):], parse_qs(urlsplit(self.path).query))
+            if data is None:
+                self.send(404, "text/plain", b"no such run, or it kept no samples")
             else:
                 self.send_json(data)
         elif path.startswith("/files/"):

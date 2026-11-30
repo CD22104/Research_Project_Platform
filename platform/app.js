@@ -1256,7 +1256,7 @@ function attemptDetail(d, a, L) {
     <div class="dmeta"><span>${esc(attDate(a)) || '没有日期'}</span>${k >= 0 ? `<span>这条支线的第 ${k + 1} / ${siblings.length} 次尝试</span>` : '<span>没有归属支线</span>'}<span>${esc(a.file)}</span></div>
     ${methodIndex(d).stepsOfAttempt(a).length ? `<div class="chips mstepsof"><span class="small">改的是方法里的：</span>${methodIndex(d).stepsOfAttempt(a).map(x => stepLink(d, x)).join('')}</div>` : ''}
     ${Object.keys(a.onepager || {}).length ? onepagerBox(a) : `<div class="oneline s-${tone}">${line}</div>${onepagerBox(a, {missing: true})}`}
-    ${confirm}${happened}${example}${data}${conclusion}${stepRefs(d, 'a:' + attKey(a))}${rest}${nav}</div>`;
+    ${confirm}${happened}${example}${attemptCharts(d, a)}${data}${conclusion}${stepRefs(d, 'a:' + attKey(a))}${rest}${nav}</div>`;
 }
 
 // numbers of an attempt's runs, following display (primary columns, numerator/denominator in one cell) and setup names
@@ -1592,8 +1592,6 @@ function runDetail(d, x) {
   const metricsHtml = ordered.length ? `<div class="scroll"><table class="mt"><tr><th>测试集</th>${cols.map(col => metricTh(c, col)).join('')}</tr>` +
     ordered.map(g => { const v = B.groupValues(rr.metrics, g.name); return `<tr>${groupTd(d, g.name)}${cols.map(col => `<td class="num">${cellHtml(v, col, c.disp.ratio)}</td>`).join('')}</tr>`; }).join('') +
     `</table></div>${allN > cols.length || ui.runAllCols ? `<div class="small"><a href="#" data-runallcols>${ui.runAllCols ? '只显示主要列' : `显示全部列（${allN}）`}</a></div>` : ''}` : '<div class="none">没有指标</div>';
-  const samples = x.samples_head || [];
-  const sampleCols = [...new Set(samples.flatMap(o => Object.keys(B.flatten(o))))].slice(0, 8);
   return `<div class="detail">${treePathFor(d, {run: x})}${crumbs(d, p)}<h2>${esc(c.label(x))} ${B.pill(rr.status)} ${statePill(x.state)}</h2>
     <div class="dmeta">${facts.map(([k, v]) => `<span><span class="small">${k}</span> ${esc(v)}</span>`).join('')}</div>
     <div class="sec first"><h3>指标</h3>${metricsHtml}</div>
@@ -1603,9 +1601,7 @@ function runDetail(d, x) {
       `<img loading="lazy" src="${esc(fileUrl(d.name, im))}" alt="${esc(im)}" title="${esc(im)}"></a>`).join('')}</div></div>` : ''}
     ${rr.config != null ? `<div class="sec"><h3>配置</h3>${B.kvTable(rr.config)}</div>` : ''}
     ${rr.artifacts != null ? `<div class="sec"><h3>产物</h3>${B.kvTable(rr.artifacts)}</div>` : ''}
-    ${samples.length ? `<div class="sec"><h3>样本输出（前 ${samples.length} 行）</h3><div class="scroll"><table class="mt"><tr>${sampleCols.map(k => `<th>${esc(k)}</th>`).join('')}</tr>` +
-      samples.map(o => { const f = B.flatten(o); return `<tr>${sampleCols.map(k => `<td style="white-space:normal">${esc(f[k] == null ? '' : typeof f[k] === 'object' ? JSON.stringify(f[k]) : f[k])}</td>`).join('')}</tr>`; }).join('') +
-      '</table></div></div>' : ''}</div>`;
+    ${sampleBrowser(d, x)}</div>`;
 }
 
 // ------------------------------------------------------------ 样例: the worked example, then the probe set (list + one probe)
@@ -1880,6 +1876,16 @@ document.addEventListener('click', e => {
     e.preventDefault();
     const key = (ed || cancel).dataset[ed ? 'edit' : 'cancel'];
     if (ed) ui.editing[key] = true; else { delete ui.editing[key]; delete ui.pick[key]; delete ui.draft[key]; delete ui.err[key]; }
+    render(); return;
+  }
+  const sb = t.closest('[data-sb]');   // the sample browser of a run: a filter chip, or a page
+  if (sb) {
+    e.preventDefault();
+    const st = (ui.sb || {})[sb.dataset.sb];
+    if (!st) return;
+    if (sb.dataset.sbo != null) st.offset = Number(sb.dataset.sbo) || 0;
+    else { const k = sb.dataset.sbk, v = sb.dataset.sbv, had = st.where.some(([a, b]) => a === k && b === v);
+      st.where = st.where.filter(([a]) => a !== k).concat(had ? [] : [[k, v]]); st.offset = 0; }
     render(); return;
   }
   const mk = t.closest('[data-mark]');

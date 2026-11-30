@@ -9,6 +9,8 @@ import hashlib
 import json
 import re
 
+import charts
+
 CLAIM_STATUS = ("起草", "待确认", "确认", "被取代")
 CLAIM_CHOICES = ("确认", "有意见")          # what the user can answer a 待确认 claim with in the console
 CLAIM_SECTIONS = ("一句话结论", "依据的比较", "差多大", "总体图", "别的解释", "局限")  # written by the session, in this order
@@ -21,7 +23,7 @@ SAMPLE_KEYS = ("run", "id", "role", "why", "record")
 
 # what each review item checks, as the console shows it
 REVIEW_LABEL = {"sections": "结论、比较、差多大都写了", "evidence": "依据的运行都在、都跑完了",
-                "numbers": "数字都引用运行记录", "samples": "样本原文（至少 3 条，含反例）",
+                "numbers": "数字都引用运行记录", "chart": "总体图：有图、有对照组、有误差范围", "samples": "样本原文（至少 3 条，含反例）",
                 "selfcheck": "自查：和预期的对照、别的解释、局限"}
 
 _RUN_REF = re.compile(r"\{\{run:([^}\s]+)\}\}")
@@ -200,6 +202,15 @@ def claim_review(claim, d):
         elif rid not in evidence:
             bad.append("引用了运行「%s」的数，但它不在 evidence 里" % rid)
     item("numbers", list(dict.fromkeys(bad)))
+
+    drawn, bad = _list(claim.get("charts")), []
+    if not drawn:
+        bad.append("「总体图」里没有图表说明（```chart 代码块，从 evidence 的运行实时画）")
+    elif all(ch.get("series") for ch in drawn):
+        bad.append("只有训练曲线，没有比较各组的图")
+    for i, ch in enumerate(drawn, 1):
+        bad += ["图 %d：%s" % (i, p) for p in _list(ch.get("problems")) + charts.rule_problems(ch)]
+    item("chart", bad)
 
     samples, bad = _list(claim.get("samples")), []
     if claim.get("samples_bad"):

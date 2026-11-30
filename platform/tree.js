@@ -65,6 +65,27 @@ function treePathFor(d, {attempt = null, run = null}) {
     `<a href="${plink(d.name, 'tree', 'q:' + x.meta.id)}">${esc(x.meta.title || x.meta.id)}</a>`).join('、')}</div>` : '');
 }
 
+// a chart of a card or an attempt (chart_data from the scan) with what the page knows: names, and where a mark leads.
+// A mark with one run goes to that run; with several, to the runs table filtered to them.
+function chartOpts(d, ch, via = {}) {
+  const c = ctx(d);
+  return {name: {x: ch.x, y: ch.y ? c.metricName(ch.y) : '', color: ch.color, facet: ch.facet, group: ch.group ? c.groupName(ch.group) : '',
+      xm: ch.x_metric ? c.metricName(ch.x_metric) : null, better: BETTER[ch.better] || ''},
+    runHref: id => c.runById.get(id) ? plink(d.name, 'runs', id, via) : null,
+    href: cell => cell.runs.length === 1 ? plink(d.name, 'runs', cell.runs[0], via)
+      : plink(d.name, 'runs', null, {where: whereText([[ch.x, cell.x], [ch.color, cell.color], [ch.facet, cell.facet]].filter(([k, v]) => k && v != null && v !== '（没写）')), g: ch.group, ...via})};
+}
+const chartBlock = (d, ch, via) => B.plot(ch, chartOpts(d, ch, via));
+const chartTable = (d, ch, via) => B.plotTable(ch, chartOpts(d, ch, via));
+// the charts of an attempt: the ones its record describes, else the automatic ones; the numbers fold under each
+function attemptCharts(d, a) {
+  const chs = (a.charts || []).filter(ch => (ch.cells || []).length || (ch.series || []).length || !ch.auto);
+  if (!chs.length) return '';
+  const via = {q: (route().query || {}).q || null, c: (route().query || {}).c || null};
+  return `<div class="sec"><h3>总体图 <span class="faint">${chs[0].auto ? '按运行记录自动画的' : '按这次实验的图表说明画的'} · 点图上的柱或点看对应的运行</span></h3>
+    ${chs.map((ch, i) => chartBlock(d, ch, via) + ((ch.cells || []).length ? `<details class="pnums" id="pnums-${esc(attKey(a))}-${i}"><summary>这张图的数</summary>${chartTable(d, ch, via)}</details>` : '')).join('')}</div>`;
+}
+
 const reviewPill = rv => rv.pass ? '<span class="pill t-ok">检查通过</span>'
   : `<span class="pill t-bad" title="${esc(rv.items.filter(i => !i.ok).map(i => i.label).join('；'))}">检查没过 ${rv.items.filter(i => !i.ok).length} 项</span>`;
 // what the user answered a card with: a confirmation given although the review had not passed reads 照样确认
@@ -152,9 +173,49 @@ function sampleBlock(d, c, s) {
   const [text, tone] = SAMPLE_CHECK[s.check] || SAMPLE_CHECK['没写清楚'], r = ctx(d).runById.get(String(s.run));
   return `<div class="csample"><div class="m1"><span class="pill t-${SAMPLE_TONE[s.role] || 'other'}">${esc(s.role || '没写 role')}</span>
       <span>${esc(s.why || '')}</span></div>
-    <div class="small">${r ? `<a href="${plink(d.name, 'runs', runKey(r), {c: c.meta.id})}">运行 ${esc(runKey(r))}</a>` : '运行 ' + esc(String(s.run))} · 样本 ${esc(String(s.id))} · <span class="chk s-${tone}">${text}</span></div>
+    <div class="small">${r ? `<a href="${plink(d.name, 'runs', runKey(r), {c: c.meta.id, sid: s.id})}" title="到这次运行里看这条样本">运行 ${esc(runKey(r))}</a>` : '运行 ' + esc(String(s.run))} · 样本 ${esc(String(s.id))} · <span class="chk s-${tone}">${text}</span></div>
     <pre class="sample">${esc(JSON.stringify(s.record, null, 1))}</pre></div>`;
 }
+// The samples a run kept, a page at a time, read from the server when the run's page is open. Fields with a few
+// different values (gold, decision…) become filters; ?sid=<sample id> in the address starts at one sample (the way
+// in from a claim card). State: ui.sb[project|run] = {where: [[field, text]], offset}.
+const SB_PAGE = 20;
+function sampleState(d, x) {
+  const key = d.name + '|' + runKey(x), sid = (route().query || {}).sid;
+  ui.sb = ui.sb || {};
+  if (!ui.sb[key] || ui.sb[key].sid !== (sid || null)) ui.sb[key] = {where: sid ? [['id', sid]] : [], offset: 0, sid: sid || null};
+  return ui.sb[key];
+}
+function ensureSamples(d, x, st) {
+  S.samples = S.samples || {}; S.samplesLoading = S.samplesLoading || {};
+  const key = [d.name, runKey(x), x.mtime, whereText(st.where), st.offset].join('|');
+  if (S.samples[key] || S.samplesLoading[key]) return S.samples[key] || null;
+  S.samplesLoading[key] = true;
+  getJSON(`/api/samples/${encodeURIComponent(d.name)}/${encodeURIComponent(runKey(x))}?` + new URLSearchParams({offset: st.offset, limit: SB_PAGE, where: whereText(st.where)}))
+    .then(data => { S.samples[key] = data; }).catch(() => { S.samples[key] = {failed: true}; })
+    .finally(() => { delete S.samplesLoading[key]; const r = route(); if (r.page === 'project' && r.name === d.name && !busy()) render(); });
+  return null;
+}
+const sampleTable = rows => { const cols = [...new Set(rows.flatMap(o => Object.keys(B.flatten(o))))].slice(0, 8);
+  return `<div class="scroll"><table class="mt sbt"><tr>${cols.map(k => `<th>${esc(k)}</th>`).join('')}</tr>` + rows.map(o => { const f = B.flatten(o);
+    return `<tr>${cols.map(k => `<td>${esc(f[k] == null ? '' : typeof f[k] === 'object' ? JSON.stringify(f[k]) : f[k])}</td>`).join('')}</tr>`; }).join('') + '</table></div>'; };
+function sampleBrowser(d, x) {
+  const head = x.samples_head || [];
+  if (!head.length) return '';
+  const st = sampleState(d, x), data = ensureSamples(d, x, st), key = d.name + '|' + runKey(x);
+  if (!data || data.failed) return `<div class="sec"><h3>样本输出 <span class="faint">${data ? '读取失败，下面是前 ' + head.length + ' 行' : '正在读取…'}</span></h3>${sampleTable(head)}</div>`;
+  const on = (k, v) => st.where.some(([a, b]) => a === k && b === v);
+  const facets = Object.entries(data.facets || {}).map(([k, vals]) => `<div class="chips sbf"><span class="small">${esc(k)}</span>${vals.map(([v, n]) =>
+    `<a href="#" class="chip${on(k, v) ? ' on' : ''}" data-sb="${esc(key)}" data-sbk="${esc(k)}" data-sbv="${esc(v)}">${esc(v)} <span class="small">${n}</span></a>`).join('')}</div>`).join('');
+  const from = data.matched ? data.offset + 1 : 0, to = data.offset + data.rows.length;
+  const extra = st.where.filter(([k, v]) => !((data.facets || {})[k] || []).some(([t]) => t === v));   // a filter that is not a chip (one sample by its id)
+  return `<div class="sec" id="samples"><h3>样本输出 <span class="faint">这次运行留下 ${data.total} 条${st.where.length ? `，符合条件的 ${data.matched} 条` : ''}，显示第 ${from}–${to} 条</span></h3>
+    ${extra.length ? `<div class="chips sbf"><span class="small">只看</span>${extra.map(([k, v]) => `<a href="#" class="chip on" data-sb="${esc(key)}" data-sbk="${esc(k)}" data-sbv="${esc(v)}">${esc(k)} = ${esc(v)} ✕</a>`).join('')}</div>` : ''}
+    ${facets}${data.rows.length ? sampleTable(data.rows) : '<div class="none">没有符合条件的样本。</div>'}
+    <div class="sbnav small">${data.offset > 0 ? `<a href="#" data-sb="${esc(key)}" data-sbo="${Math.max(0, data.offset - SB_PAGE)}">← 上一页</a>` : ''}
+      ${to < data.matched ? `<a href="#" data-sb="${esc(key)}" data-sbo="${to}">下一页 →</a>` : ''}</div></div>`;
+}
+
 // what sits next to a card: the method steps its attempts test, decisions and papers about those steps and attempts
 function cardRelated(d, atts) {
   const M = methodIndex(d), steps = [...new Set(atts.flatMap(a => M.stepsOfAttempt(a)))];
@@ -167,6 +228,7 @@ function cardRelated(d, atts) {
     ${papers.length ? `<ul class="papers">${papers.map(p => paperRow(d, p)).join('')}</ul>` : ''}</div>`;
 }
 
+const noCharts = t => String(t || '').replace(/^```chart[ \t]*\n[\s\S]*?^```[ \t]*$/gm, '').trim();   // a section's text without its chart descriptions
 function claimDetail(d, c) {
   const T = tree(d), n = d.name, id = c.meta.id, st = T.cstate(id), rv = T.review(id), sec = c.sections || {};
   const q = T.qById.get(c.meta.question) || null, answer = liveAnswer(d, c), via = {q: q ? q.meta.id : null, c: id};
@@ -195,8 +257,12 @@ function claimDetail(d, c) {
     <div class="dmeta"><span>结论卡</span><span>${esc(c.file)}</span>${by.length ? `<span>已被 ${by.map(x => `<a href="${plink(n, 'tree', 'c:' + x.meta.id)}">${esc(T.line(x) || x.meta.id)}</a>`).join('、')} 取代</span>` : ''}
       ${olds.length ? `<span>取代了 ${olds.map(x => `<a href="${plink(n, 'tree', 'c:' + x.meta.id)}">${esc(T.line(x) || x.meta.id)}</a>`).join('、')}</span>` : ''}</div>
     ${confirm}${box('依据的比较', '依据的比较')}${box('差多大、有多不确定、和预期对比', '差多大')}
-    ${(sec['总体图'] || '').trim() ? `<div class="sec"><h3>总体图</h3><div class="md">${mdr(sec['总体图'])}</div></div>` : ''}
-    <div class="sec"><h3>具体数据 <span class="faint">来自运行记录，不是手抄的</span></h3>${citedNumbers(d, c)}</div>
+    <div class="sec"><h3>总体图 <span class="faint">从依据的运行实时画 · 点图上的柱或点看对应的运行</span></h3>
+      ${(c.charts || []).map(ch => chartBlock(d, ch, via)).join('') || '<div class="none">还没有图表说明。</div>'}
+      ${noCharts(sec['总体图']) ? `<div class="md">${mdr(noCharts(sec['总体图']))}</div>` : ''}</div>
+    <div class="sec"><h3>具体数据 <span class="faint">和图是同一份数，来自运行记录，不是手抄的</span></h3>
+      ${(c.charts || []).map(ch => chartTable(d, ch, via)).join('')}
+      <div class="small">正文引用的数：</div>${citedNumbers(d, c)}</div>
     ${samples}${box('别的解释', '别的解释')}${box('局限', '局限')}${evidence}${checks}${cardRelated(d, atts)}</div>`;
 }
 

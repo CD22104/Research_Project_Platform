@@ -25,6 +25,11 @@ evidence: [r1, r2]
 ## 差多大
 基线 {{run:r1/test/accuracy}}，预热 {{run:r2/test/accuracy}}。预期是高 `1–3%%`，结果落在预期里。
 
+## 总体图
+```chart
+{"title": "预热对准确率的影响", "y": "accuracy", "x": "warmup", "baseline": {"warmup": "off"}}
+```
+
 ## 别的解释
 只有一个种子，可能是偶然。
 
@@ -50,9 +55,11 @@ def make_tree(root, name="tree"):
     """-> the project's board/ directory. Questions: stable › warmup (one card waiting, complete), stable › length (none)."""
     board = os.path.join(root, name, "board")
     write(os.path.join(board, "project.json"), json.dumps(
-        {"name": name, "title": "问题树项目", "question": "怎样让训练更稳？", "status": "进行中"}, ensure_ascii=False))
+        {"name": name, "title": "问题树项目", "question": "怎样让训练更稳？", "status": "进行中",
+         "display": {"ratio": {"accuracy": ["correct", "n"]}}}, ensure_ascii=False))
     write(os.path.join(board, "setup.json"), json.dumps(
-        {"datasets": [{"id": "test", "name": "测试集", "samples_from": None}], "metrics": [{"id": "accuracy", "name": "准确率", "better": "higher"}, {"id": "n", "name": "条数", "better": None}]},
+        {"datasets": [{"id": "test", "name": "测试集", "samples_from": None}], "metrics": [{"id": "accuracy", "name": "准确率", "better": "higher"}, {"id": "n", "name": "条数", "better": None},
+                                                                       {"id": "correct", "name": "答对条数", "better": None}]},
         ensure_ascii=False))
     write(os.path.join(board, "examples", "data", "test.jsonl"), '{"id": "s1", "input": "x1", "gold": "a"}\n')
     write(os.path.join(board, "tracks", "t1.md"), "---\nid: t1\ntitle: 预热\nstatus: 进行中\n---\n## 假设\n预热有用。\n")
@@ -62,7 +69,7 @@ def make_tree(root, name="tree"):
     for rid, (warm, acc) in RUNS.items():
         write(os.path.join(board, "runs", rid, "run.json"), json.dumps(
             {"id": rid, "kind": "eval", "attempt": "2026-11-10-warmup", "status": "完成", "config": {"warmup": warm},
-             "metrics": {"test": {"accuracy": acc, "n": 100}}}, ensure_ascii=False))
+             "metrics": {"test": {"accuracy": acc, "correct": round(acc * 100), "n": 100}}}, ensure_ascii=False))
         write(os.path.join(board, "runs", rid, "samples.jsonl"), "".join(json.dumps(r) + "\n" for r in SAMPLE_ROWS[rid]))
     write(os.path.join(board, "questions", "stable.md"), "---\nid: stable\ntitle: 训练开头为什么不稳？\n---\n")
     write(os.path.join(board, "questions", "warmup.md"), "---\nid: warmup\ntitle: 预热能不能稳住开头？\nparent: stable\n---\n")

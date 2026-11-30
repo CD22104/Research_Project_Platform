@@ -194,6 +194,108 @@ const Board = (() => {
       </svg></figure>`;
   }
 
+  // ---- charts from chart_data (charts.py). The cells drawn here are the cells plotTable lists: one source for both.
+  // Bars grow from zero, at most 24px thick, round at the data end; lines 2px; markers with a ring in the surface colour;
+  // a control group is grey, never a series colour; text is in the text colours, never in a series colour.
+  const SERIES_COLORS = 8;
+  const seriesColor = ci => ci >= 0 && ci < SERIES_COLORS ? `var(--s${ci + 1})` : 'var(--muted)';
+  function niceTicks(lo, hi, n = 4) {
+    if (!(hi > lo)) { const pad = Math.abs(lo) * 0.05 || 1; lo -= pad; hi += pad; }
+    const raw = (hi - lo) / n, mag = Math.pow(10, Math.floor(Math.log10(raw)));
+    const step = [1, 2, 2.5, 5, 10].map(m => m * mag).find(x => x >= raw - 1e-12);
+    const out = [];
+    for (let v = Math.floor(lo / step + 1e-9) * step; v < hi + step - step * 1e-9; v += step) out.push(+v.toPrecision(12));
+    return out;
+  }
+  const textWidth = t => [...String(t)].reduce((w, ch) => w + (ch.charCodeAt(0) > 255 ? 11.5 : 6.3), 0);
+  const fitText = (t, w) => { t = String(t); if (textWidth(t) <= w) return t; let out = ''; for (const ch of t) { if (textWidth(out + ch + '…') > w) break; out += ch; } return out + '…'; };
+  const rangeText = c => typeof c.lo !== 'number' || typeof c.hi !== 'number' ? '' : `${num(c.lo)}–${num(c.hi)}`;
+  const rangeKind = c => c.err === 'runs' ? `${c.n} 次运行的最低到最高` : c.err === 'binomial' ? '95% 区间（按条数算）' : '';
+  // o: {name: {x, y, color, facet, group, xm, better}, href: cell -> url | null, runHref: run id -> url | null}
+  function plot(chart, o = {}) {
+    const name = o.name || {}, href = o.href || (() => null), runHref = o.runHref || (() => null);
+    const cells = chart.cells || [], series = chart.series || [], probs = (chart.problems || []).map(esc).join('；');
+    if (!cells.length && !series.length) return `<div class="plot"><div class="none">画不出来：${probs || '没有可画的数'}</div></div>`;
+    const kind = series.length ? 'steps' : chart.type === 'line' || chart.type === 'scatter' ? chart.type : 'bar';
+    const ys = series.length ? series.flatMap(x => x.points.map(p => p[1])) : cells.flatMap(c => [c.value, c.lo, c.hi].filter(v => typeof v === 'number'));
+    let lo = Math.min(...ys), hi = Math.max(...ys);
+    if (kind === 'bar') { lo = Math.min(0, lo); hi = Math.max(0, hi); }
+    else { const pad = (hi - lo) * 0.08, positive = lo >= 0; lo -= pad; hi += pad; if (positive) lo = Math.max(0, lo); }   // values that are never negative get no negative axis
+    const ticks = niceTicks(lo, hi);
+    lo = ticks[0]; hi = ticks[ticks.length - 1];
+    const facets = series.length ? [null] : [...new Set(cells.map(c => c.facet))];
+    const W = facets.length > 1 ? 380 : 580, H = 236, L = 50, R = 14, T = 12, Bm = 36, y0 = H - Bm;
+    const Y = v => T + (y0 - T) * (1 - (v - lo) / (hi - lo));
+    const grid = ticks.map(t => `<line class="pg${t === 0 ? ' zero' : ''}" x1="${L}" x2="${W - R}" y1="${Y(t).toFixed(1)}" y2="${Y(t).toFixed(1)}"/>` +
+      `<text class="pt" x="${L - 6}" y="${(Y(t) + 4).toFixed(1)}" text-anchor="end">${short(t)}</text>`).join('');
+    const tip = c => `${c.facet != null ? c.facet + ' · ' : ''}${c.x}${c.color != null ? ' · ' + c.color : ''}${c.baseline ? '（对照组）' : ''}：${num(c.value)}` +
+      `${rangeText(c) ? `（${rangeText(c)}，${rangeKind(c)}）` : ''} · 运行 ${c.runs.join('、')}`;
+    const link = (c, inner) => { const h = href(c); return `<a${h ? ` href="${esc(h)}"` : ''} class="pm" data-runs="${esc(c.runs.join(','))}"><title>${esc(tip(c))}</title>${inner}</a>`; };
+    const whisker = (c, x) => typeof c.lo !== 'number' ? '' : `<path class="pw" d="M${x.toFixed(1)} ${Y(c.lo).toFixed(1)}V${Y(c.hi).toFixed(1)}M${(x - 4).toFixed(1)} ${Y(c.lo).toFixed(1)}h8M${(x - 4).toFixed(1)} ${Y(c.hi).toFixed(1)}h8"/>`;
+    const fill = c => c.baseline ? 'class="pbase"' : `style="fill:${seriesColor(c.ci)}"`;
+    const dot = (c, x) => `<circle class="pd" ${fill(c)} cx="${x.toFixed(1)}" cy="${Y(c.value).toFixed(1)}" r="5"/>`;
+    const xLabel = (t, x, w) => `<text class="px" x="${x.toFixed(1)}" y="${y0 + 15}" text-anchor="middle"><title>${esc(t)}</title>${esc(fitText(t, w))}</text>`;
+    const numbers = vs => vs.every(v => v !== '' && isFinite(Number(v)));
+    function panel(cs) {
+      let body = '';
+      if (kind === 'steps') {
+        const xs = series.flatMap(x => x.points.map(p => p[0])), a = Math.min(...xs), b = Math.max(...xs) === a ? a + 1 : Math.max(...xs);
+        const X = v => L + (v - a) / (b - a) * (W - L - R);
+        body = series.map(x => { const h = runHref(x.run), d = x.points.map((p, i) => (i ? 'L' : 'M') + X(p[0]).toFixed(1) + ' ' + Y(p[1]).toFixed(1)).join('');
+          return `<a${h ? ` href="${esc(h)}"` : ''} class="pm" data-runs="${esc(x.run)}"><title>${esc(x.label)} · 运行 ${esc(x.run)}</title><path class="pline" style="stroke:${seriesColor(x.ci)}" d="${d}"/></a>`; }).join('') +
+          `<text class="px" x="${L}" y="${y0 + 15}">${short(a)}</text><text class="px" x="${W - R}" y="${y0 + 15}" text-anchor="end">${short(b)}</text>`;
+      } else if (kind === 'scatter') {
+        const tx = niceTicks(Math.min(...cs.map(c => c.xv)), Math.max(...cs.map(c => c.xv)), 5), a = tx[0], b = tx[tx.length - 1];
+        const X = v => L + (v - a) / (b - a) * (W - L - R);
+        body = tx.map(t => `<text class="px" x="${X(t).toFixed(1)}" y="${y0 + 15}" text-anchor="middle">${short(t)}</text>`).join('') +
+          cs.map(c => link(c, `<circle class="phit" cx="${X(c.xv).toFixed(1)}" cy="${Y(c.value).toFixed(1)}" r="12"/>` + whisker(c, X(c.xv)) + dot(c, X(c.xv)) +
+            (cs.length <= 8 && chart.x ? `<text class="pl" x="${(X(c.xv) + 10).toFixed(1)}" y="${(Y(c.value) + 4).toFixed(1)}">${esc(fitText(c.x, 110))}</text>` : ''))).join('');
+      } else {
+        const xs = [...new Set(cs.map(c => c.x))], band = (W - L - R) / xs.length, asNum = kind === 'line' && numbers(xs) && xs.length > 1;
+        const xa = Math.min(...xs.map(Number)), xb = Math.max(...xs.map(Number));
+        const center = x => asNum ? L + 20 + (Number(x) - xa) / (xb - xa) * (W - L - R - 40) : L + band * (xs.indexOf(x) + 0.5);
+        body = xs.map(x => xLabel(x, center(x), asNum ? 60 : band - 6)).join('');
+        if (kind === 'line') {
+          for (const key of [...new Set(cs.map(c => c.color))]) {
+            const pts = cs.filter(c => c.color === key);
+            if (pts.length > 1) body += `<path class="pline" style="stroke:${seriesColor(pts[0].ci)}" d="${pts.map((c, i) => (i ? 'L' : 'M') + center(c.x).toFixed(1) + ' ' + Y(c.value).toFixed(1)).join('')}"/>`;
+          }
+          body += cs.map(c => link(c, `<circle class="phit" cx="${center(c.x).toFixed(1)}" cy="${Y(c.value).toFixed(1)}" r="12"/>` + whisker(c, center(c.x)) + dot(c, center(c.x)))).join('');
+        } else {
+          body += xs.map(x => { const here = cs.filter(c => c.x === x), k = here.length, bw = Math.max(3, Math.min(24, (band - 10) / k - 2)), left = center(x) - (k * bw + (k - 1) * 2) / 2;
+            return here.map((c, j) => { const bx = left + j * (bw + 2), top = Math.min(Y(0), Y(c.value)), bot = Math.max(Y(0), Y(c.value)), r = Math.min(4, bw / 2, bot - top);
+              const d = c.value >= 0 ? `M${bx.toFixed(1)} ${bot.toFixed(1)}V${(top + r).toFixed(1)}q0 ${-r} ${r} ${-r}h${(bw - 2 * r).toFixed(1)}q${r} 0 ${r} ${r}V${bot.toFixed(1)}Z`
+                : `M${bx.toFixed(1)} ${top.toFixed(1)}V${(bot - r).toFixed(1)}q0 ${r} ${r} ${r}h${(bw - 2 * r).toFixed(1)}q${r} 0 ${r} ${-r}V${top.toFixed(1)}Z`;
+              return link(c, `<rect class="phit" x="${(bx - 1).toFixed(1)}" y="${T}" width="${(bw + 2).toFixed(1)}" height="${y0 - T}"/><path ${fill(c)} d="${d}"/>` + whisker(c, bx + bw / 2)); }).join(''); }).join('');
+        }
+      }
+      return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(chart.title || name.y || '')}">${grid}${body}</svg>`;
+    }
+    const colors = kind === 'steps' ? series.map(x => [x.label, x.ci]) : (chart.colors || []).map(v => [v, (cells.find(c => c.color === v) || {ci: SERIES_COLORS}).ci]);
+    const legend = [...(colors.length > 1 || (kind === 'steps' && colors.length) ? colors.slice(0, 12).map(([v, ci]) => `<span><i style="background:${seriesColor(ci)}"></i>${esc(v)}</span>`) : []),
+      ...(cells.some(c => c.baseline) ? ['<span><i class="pbase"></i>对照组</span>'] : []),
+      ...[...new Set(cells.map(rangeKind).filter(Boolean))].map(t => `<span><i class="pwk"></i>竖线：${t}</span>`)];
+    const axes = [name.y ? `纵轴：${esc(name.y)}${name.better ? `（${esc(name.better)}）` : ''}` : '', name.group ? esc(name.group) : '',
+      kind === 'steps' ? '横轴：训练步数' : kind === 'scatter' ? `横轴：${esc(name.xm || '')}` : name.x ? `横轴：${esc(name.x)}` : '',
+      name.color && colors.length > 1 ? `颜色：${esc(name.color)}` : ''].filter(Boolean).join(' · ');
+    return `<div class="plot">${chart.title ? `<div class="ph"><b>${esc(chart.title)}</b></div>` : ''}<div class="small">${axes}</div>
+      ${legend.length ? `<div class="plegend">${legend.join('')}</div>` : ''}
+      <div class="pfacets">${facets.map(f => `<div class="pf">${facets.length > 1 ? `<div class="small">${esc(name.facet || '')}：${esc(f)}</div>` : ''}${panel(series.length ? [] : cells.filter(c => c.facet === f))}</div>`).join('')}</div>
+      ${probs ? `<div class="small pwarn">${probs}</div>` : ''}</div>`;
+  }
+  // the numbers of a chart as a table: a row per cell, in the order drawn
+  function plotTable(chart, o = {}) {
+    const name = o.name || {}, runHref = o.runHref || (() => null), cells = chart.cells || [];
+    if (!cells.length) return '';
+    const facet = cells.some(c => c.facet != null), color = cells.some(c => c.color != null), xm = chart.type === 'scatter';
+    const runs = c => c.runs.slice(0, 4).map(id => { const h = runHref(id); return h ? `<a href="${esc(h)}">${esc(id)}</a>` : esc(id); }).join('、') + (c.runs.length > 4 ? ` 等 ${c.runs.length} 次` : '');
+    return `<div class="scroll"><table class="mt plott"><tr>${facet ? `<th>${esc(name.facet || '分面')}</th>` : ''}<th>${esc(name.x || '运行')}</th>${color ? `<th>${esc(name.color || '分组')}</th>` : ''}` +
+      `${xm ? `<th>${esc(name.xm || '横轴')}</th>` : ''}<th>${esc(name.y || '值')}</th><th>范围</th><th>运行</th></tr>` +
+      cells.map(c => `<tr>${facet ? `<td>${esc(c.facet)}</td>` : ''}<td>${esc(c.x)}${c.baseline ? ' <span class="tag2">对照</span>' : ''}</td>${color ? `<td>${esc(c.color)}</td>` : ''}` +
+        `${xm ? `<td class="num">${num(c.xv)}</td>` : ''}<td class="num">${num(c.value)}</td><td>${rangeText(c) ? `${rangeText(c)} <span class="small">${rangeKind(c)}</span>` : '<span class="small">没有</span>'}</td>` +
+        `<td>${runs(c)}</td></tr>`).join('') + '</table></div>';
+  }
+
   // ---- metrics: nested objects -> "测试集.acc"; grouped by first-level key
   function flatten(obj, prefix = '', out = {}) {
     if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return out;
@@ -237,7 +339,7 @@ const Board = (() => {
   //   ratio: {column: [numerator column, denominator column]}. Column names are relative to the group.
   // Anything unusable is dropped and reported in .problems; the page then falls back to its defaults.
   function parseDisplay(raw) {
-    const out = {defaultGroup: null, order: [], primary: [], settings: [], ratio: {}, headline: null, problems: []};
+    const out = {defaultGroup: null, order: [], primary: [], settings: [], ratio: {}, headline: null, cost: null, problems: []};
     if (raw == null) return out;
     if (!isObj(raw)) { out.problems.push('display 应为对象'); return out; }
     const strList = v => Array.isArray(v) && v.every(x => typeof x === 'string');
@@ -256,7 +358,8 @@ const Board = (() => {
         if (isObj(v) && typeof v.group === 'string' && typeof v.metric === 'string' && (v.better === 'higher' || v.better === 'lower'))
           out.headline = {group: v.group, metric: v.metric, better: v.better};
         else out.problems.push('headline 应为 {group, metric, better: "higher" 或 "lower"}');
-      } else out.problems.push(`不认识的字段 ${k}`);
+      } else if (k === 'cost') typeof v === 'string' ? out.cost = v : out.problems.push('cost 应为字符串（花费的指标名）');
+      else out.problems.push(`不认识的字段 ${k}`);
     }
     return out;
   }
@@ -557,7 +660,7 @@ const Board = (() => {
       best: v => fin(v) && !!dir && span > 0 && v === (dir === 'higher' ? max : min)};
   }
 
-  return {APP_NAME, SITE: SITE_, FREE_MB, isFree, freeCount, serverRank, sortServers, esc, span, ago, when, day, tone, pill, livePill, num, short, inline, md, splitFull, firstSentence, chart,
+  return {APP_NAME, SITE: SITE_, FREE_MB, isFree, freeCount, serverRank, sortServers, esc, span, ago, when, day, tone, pill, livePill, num, short, inline, md, splitFull, firstSentence, chart, plot, plotTable, niceTicks, fitText,
     flatten, groupValues, hasNumber, metricGroups, parseDisplay, arrangeGroups, runsOnGpu, projectUrl, kvTable, bestRun, events, foldEvents, bars, setupIndex, roadmapTree, flowLayout,
     valueText, settingColumns, sortRows, pivot, scale};
 })();
