@@ -144,6 +144,15 @@ class States(unittest.TestCase):
         self.assertEqual(C.claim_states(cs, answers),
                          {"a": "起草", "b": "待确认", "c": "有异议", "d": "确认", "old": "被取代", "e": "起草"})
 
+    def test_an_objection_stops_counting_once_the_card_is_revised(self):
+        c = dict(card("c"), digest="new")
+        self.assertEqual(C.claim_states([c], {"c:c": {"answer": "有意见", "digest": "new"}}), {"c": "有异议"})
+        self.assertEqual(C.claim_states([c], {"c:c": {"answer": "有意见", "digest": "old"}}), {"c": "待确认"})
+        self.assertIsNone(C.live_answer(c, {"c:c": {"answer": "有意见", "digest": "old"}}))
+        self.assertEqual(C.claim_states([c], {"c:c": {"answer": "确认", "digest": "old"}}), {"c": "确认"})   # a confirmation stays; the edit is reported
+        self.assertIsNone(C.live_answer(c, {"c:c": {"answer": "随便"}}))
+        self.assertIsNone(C.live_answer({"meta": {}}, {}))
+
     def test_question_states(self):
         qs = [question("root"), question("q-done", "root"), question("q-wait", "root"), question("q-objected", "root"),
               question("q-stale", "root"), question("q-none", "root"), question("q-draft", "root")]
@@ -296,6 +305,31 @@ class Scan(unittest.TestCase):
         self.assertIn("被改过", " | ".join(c["what"] for c in d["checks"]))                        # the digest is not this card's
         treefix.add_card(self.board, "warmup-helps", status="确认")
         self.assertEqual(P.unprocessed_replies(self.scan()), [])
+
+    def test_the_fact_pack_tells_a_new_session(self):
+        import boardtool as T
+        treefix.add_card(self.board, "thin", question="length", samples=treefix.CARD_SAMPLES[:1])
+        text = T.brief(os.path.dirname(self.board))
+        self.assertIn("- [warmup] 待确认：预热能不能稳住开头？ → 结论 [warmup-helps] 加预热之后准确率更高。", text)
+        self.assertIn("- [stable] 没开始：训练开头为什么不稳？\n", text)
+        self.assertIn("- 结论卡等用户确认：thin、warmup-helps（检查没过，先改好：thin）", text)
+        self.assertNotIn("问题树", T.brief(os.path.join(FIXTURES, "demo")))     # a project without questions: as before
+
+    def test_an_objection_is_dealt_with_by_revising_the_card(self):
+        digest = self.scan()["claims"][0]["digest"]
+        with open(os.path.join(self.board, "answers.jsonl"), "w", encoding="utf-8") as f:
+            f.write(json.dumps({"id": "c:warmup-helps", "answer": "有意见", "text": "反例太少", "at": "x", "digest": digest}, ensure_ascii=False) + "\n")
+        d = self.scan()
+        self.assertEqual(P.unprocessed_replies(d), ["c:warmup-helps"])
+        self.assertEqual(P.summary(d)["claims_pending"][0]["answer"]["answer"], "有意见")
+        self.assertEqual(C.question_states(d["questions"], d["claims"], d["answers"])["warmup"]["status"], "有异议")
+        more = treefix.CARD_SAMPLES + [{"run": "r1", "id": "s1", "role": "反例", "why": "基线判错的一条", "record": treefix.SAMPLE_ROWS["r1"][0]}]
+        treefix.add_card(self.board, "warmup-helps", samples=more)            # the session adds a counter-example
+        d = self.scan()
+        self.assertEqual(P.unprocessed_replies(d), [])
+        self.assertIsNone(P.summary(d)["claims_pending"][0]["answer"])        # waits for the user again
+        self.assertEqual(C.question_states(d["questions"], d["claims"], d["answers"])["warmup"]["status"], "待确认")
+        self.assertEqual(d["checks"], [])
 
 
 if __name__ == "__main__":

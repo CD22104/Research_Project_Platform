@@ -805,6 +805,8 @@ def make_tree(root):
     nasty = {"run": "r2", "id": "s9", "role": "支持", "why": "<b>why</b>",
              "record": {"id": "s9", "output": "<img src=x onerror=alert(1)> {{a:2026-11-10-warmup}}"}}
     treefix.add_card(board, "thin", question="length", samples=[nasty])
+    with open(os.path.join(board, "answers.jsonl"), "w", encoding="utf-8") as f:   # an objection to an earlier text of the card
+        f.write(json.dumps({"id": "c:thin", "answer": "有意见", "text": "样本太少", "at": "2026-11-20T01:00:00Z", "digest": "0" * 64}, ensure_ascii=False) + "\n")
 
 
 TREE_ROUTES = {"home": "#/p/tree/home", "tree": "#/p/tree/tree", "q": "#/p/tree/tree/q:warmup", "root": "#/p/tree/tree/q:stable",
@@ -924,6 +926,8 @@ class Tree(unittest.TestCase):
         self.assertIn("&lt;img src=x onerror=alert(1)&gt; {{a:2026-11-10-warmup}}", c)   # a sample is text, shown as it is
         self.assertIn("&lt;b&gt;why&lt;/b&gt;", c)
         self.assertNotIn("<img src=x", c)
+        self.assertIn("对改之前的版本提过意见：样本太少。卡已经改过，请重新看。", t)   # the old objection no longer counts
+        self.assertNotIn("已回复", t)
 
     def test_the_path_on_attempt_and_run_pages(self):
         a = self.m("attempt")
@@ -975,7 +979,7 @@ class Tree(unittest.TestCase):
         self.assertEqual(out["ok_options"], ["确认", "有意见"])
         self.assertEqual((out["length_row"], out["warmup_row"]), ("已回答", "已回答"))   # counted at once
         self.assertEqual(sorted(out["waiting"]), ["照样确认", "确认"])
-        self.assertEqual([(r["id"], r["answer"], r.get("override"), r.get("failed")) for r in rows],
+        self.assertEqual([(r["id"], r["answer"], r.get("override"), r.get("failed")) for r in rows[1:]],
                          [("c:thin", "确认", True, ["samples"]), ("c:warmup-helps", "确认", None, None)])
         self.assertTrue(all(len(r["digest"]) == 64 for r in rows))
 

@@ -231,6 +231,19 @@ def claim_review(claim, d):
     return {"pass": all(i["ok"] for i in items), "items": items}
 
 
+def live_answer(card, answers):
+    """The user's reply to a card, if it still applies. A 确认 always does (a card edited after it is reported,
+    not un-confirmed). A 有意见 was given on the text as it then was: once the card is revised it no longer
+    counts, and the card waits for the user again."""
+    i = (card.get("meta") or {}).get("id")
+    a = (answers or {}).get("c:" + i) if isinstance(i, str) else None
+    if not a or a.get("answer") not in CLAIM_CHOICES:
+        return None
+    if a["answer"] == "有意见" and a.get("digest") and card.get("digest") and a["digest"] != card["digest"]:
+        return None
+    return a
+
+
 def claim_states(claims, answers):
     """{claim id: 起草 / 待确认 / 有异议 / 确认 / 被取代}. A reply in the console counts at once, before any
     session changes the file; a card replaced by a confirmed one is 被取代."""
@@ -241,8 +254,8 @@ def claim_states(claims, answers):
         if not isinstance(i, str):
             continue
         s = m.get("status") if m.get("status") in CLAIM_STATUS else "起草"
-        a = (answers or {}).get("c:" + i)
-        if s == "待确认" and a and a.get("answer") in CLAIM_CHOICES:
+        a = live_answer(c, answers)
+        if s == "待确认" and a:
             s = "确认" if a["answer"] == "确认" else "有异议"
         state[i] = s
     for c in claims or []:

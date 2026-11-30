@@ -329,14 +329,14 @@ def post_answer(body):
 def card_gate(data, card, answer, text, override):
     """What stands between a claim card and the user's 确认. -> (http code, error object), or (None, what to
     record with the reply). A card whose review has not passed is confirmed only with override and the
-    user's own words why; the reply then records that, and which checks had failed. Every confirmation
-    records the digest of what was confirmed, so a later edit of the card shows."""
+    user's own words why; the reply then records that, and which checks had failed. Every reply records
+    the digest of the card it was given on, so a later edit of a confirmed card shows."""
     if answer is None:
         return 400, {"error": "选「确认」或「有意见」"}
+    out = {"digest": card.get("digest")}   # an objection is to this text too: it stops counting once the card is revised
     if answer != "确认":
-        return (None, {}) if text else (400, {"error": "写下你的意见：哪里不同意，或者还想看什么"})
+        return (None, out) if text else (400, {"error": "写下你的意见：哪里不同意，或者还想看什么"})
     review = (data.get("claim_reviews") or {}).get(card["meta"]["id"]) or {"pass": False, "items": []}
-    out = {"digest": card.get("digest")}
     if not review.get("pass"):
         failed = [i for i in review.get("items") or [] if not i.get("ok")]
         if not override:

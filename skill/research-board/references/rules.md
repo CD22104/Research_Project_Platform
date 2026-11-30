@@ -146,3 +146,18 @@
 - 文档：`references/board-format.md`「任何一种都关服务、释放卡、写明原因」「申请里不能写命令」
 - 代码：`scripts/services.py` 的 `refusal`、`command`、`apply`
 - 测试：`tests/test_services.py` 的 `test_refusals`、`test_values_are_quoted_into_the_template`、`test_done`、`test_process_gone`、`test_only_its_own_sessions`
+
+### R29 结论卡由用户确认，检查没过只能照样确认并留下原话
+- 文档：`references/board-format.md`「检查没过的卡不能直接确认」「不要替用户确认，也不要为了过检查删掉样本或改写数字」
+- 代码：`platform/server.py` 的 `card_gate`；`scripts/claims.py` 的 `claim_review`、`problems`
+- 测试：`tests/test_server.py` 的 `test_3_a_card_that_fails_needs_the_users_own_words`；`tests/test_claims.py` 的 `test_only_the_user_confirms`
+
+### R30 确认过的结论不改，要改就新写一张卡取代它
+- 文档：`references/board-format.md`「要改结论就新写一张卡，用 `replaces` 指向旧卡，旧卡保留」
+- 代码：`scripts/claims.py` 的 `claim_digest`、`problems`
+- 测试：`tests/test_claims.py` 的 `test_only_the_user_confirms`、`test_the_digest_ignores_the_field_block_but_not_the_samples`、`test_scanning_never_writes_to_a_card`
+
+### R31 结论里的数字引用运行记录，样本从运行里原样抄
+- 文档：`references/board-format.md`「测出来的数一律写成 `{{run:<运行编号>/<分组>/<指标>}}`，并且只引用 `evidence` 里的运行」「从那次运行的 `samples.jsonl` 里原样复制整行，不改写、不删字段」
+- 代码：`scripts/claims.py` 的 `bare_numbers`、`check_sample`、`claim_review`
+- 测试：`tests/test_claims.py` 的 `test_numbers_must_come_from_the_evidence_runs`、`test_a_sample_is_compared_with_the_row_the_run_kept`、`test_a_sample_that_differs_from_the_run_fails_the_review_and_is_reported`

@@ -449,6 +449,15 @@ def brief(project_dir, max_chars=6000, now=None, session_id=None):
                                                    "心跳正常" if st == "运行中" else "心跳停了，可能已结束"))
     sections.append(("在跑的运行", runs or ["（没有）"]))
 
+    if d.get("questions"):   # the question tree, for projects that have one: each sub-question, its state, the card that answers it
+        qstates = P.claims.question_states(d["questions"], d.get("claims") or [], d.get("answers") or {})
+        lines = {c["meta"].get("id"): P.claims.one_line(c) for c in d.get("claims") or []}
+        tree = ["- [%s] %s：%s%s" % (q["meta"]["id"], qstates[q["meta"]["id"]]["status"], q["meta"].get("title") or "",
+                                    (" → 结论 [%s] %s" % (qstates[q["meta"]["id"]]["claim"], lines.get(qstates[q["meta"]["id"]]["claim"]) or ""))
+                                    if qstates[q["meta"]["id"]]["claim"] else "")
+                for q in d["questions"] if q["meta"].get("id") in qstates]
+        sections.append(("问题树（questions/、claims/；实验用 questions 挂到子问题上，结论写成结论卡，由用户在控制台确认）", tree or ["（没有）"]))
+
     waiting = []
     cands = [r["meta"]["id"] for r in d.get("decisions") or [] if states.get(r["meta"].get("id")) == "候选"]
     if cands:
@@ -456,6 +465,11 @@ def brief(project_dir, max_chars=6000, now=None, session_id=None):
     conf = [a["meta"].get("id") for a in d.get("attempts") or [] if a["meta"].get("status") == "待确认"]
     if conf:
         waiting.append("- 结论等用户确认的尝试：" + "、".join(str(x) for x in conf))
+    cards = [c for c in d.get("claims") or [] if isinstance(c["meta"].get("id"), str) and c["meta"].get("status") == "待确认"]
+    if cards:
+        failing = [c["meta"]["id"] for c in cards if not ((d.get("claim_reviews") or {}).get(c["meta"]["id"]) or {}).get("pass")]
+        waiting.append("- 结论卡等用户确认：" + "、".join(c["meta"]["id"] for c in cards)
+                       + ("（检查没过，先改好：%s）" % "、".join(failing) if failing else ""))
     todos = [t for t in d.get("todos") or [] if not t.get("done")]
     if todos:
         waiting.append("- 未完成的待办 %d 条：%s" % (len(todos), "；".join("%s（%s）" % (t["id"], str(t.get("text"))[:40]) for t in todos[:8])

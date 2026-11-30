@@ -1211,8 +1211,8 @@ def unprocessed_replies(d):
     out = []
     for rid in d.get("answers") or {}:
         if rid.startswith("c:"):
-            c = cards.get(rid[2:])
-            if c and c["meta"].get("status") == "待确认":
+            c = cards.get(rid[2:])   # an objection to a card that was revised since is dealt with
+            if c and c["meta"].get("status") == "待确认" and claims.live_answer(c, d.get("answers")):
                 out.append(rid)
         elif rid.startswith("a:"):
             a = attempts.get(rid[2:])
@@ -1330,7 +1330,7 @@ def summary(data):
     cards = [{"id": c["meta"]["id"], "line": claims.one_line(c), "question": c["meta"].get("question"),
               "pass": bool((reviews.get(c["meta"]["id"]) or {}).get("pass")),
               "failed": [i["label"] for i in (reviews.get(c["meta"]["id"]) or {}).get("items") or [] if not i["ok"]],
-              "answer": answers.get("c:" + c["meta"]["id"])}
+              "answer": claims.live_answer(c, answers)}
              for c in data.get("claims") or [] if isinstance(c["meta"].get("id"), str) and c["meta"].get("status") == "待确认"]
     return {"name": data.get("name"), "title": p.get("title") or data.get("name"), "claims_pending": cards,
             "status": p.get("status"), "conclusion": p.get("conclusion"),

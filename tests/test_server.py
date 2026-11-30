@@ -508,7 +508,8 @@ class Cards(ServerCase):
         self.assertEqual(self.answer("thin", "有意见", "反例太少")[0], 200)
         d = self.get_json("/api/project/tree")
         self.assertEqual((d["claim_states"]["thin"], d["question_states"]["length"]["status"]), ("有异议", "有异议"))
-        self.assertNotIn("digest", d["answers"]["c:thin"])
+        thin = next(c for c in d["claims"] if c["meta"]["id"] == "thin")
+        self.assertEqual(d["answers"]["c:thin"]["digest"], thin["digest"])     # the objection is to this text
         self.assertEqual(self.answer("thin", None, "嗯")[0], 400)
         self.assertEqual(self.answer("thin", "成功")[0], 400)
         self.assertEqual(self.answer("draft", "确认")[0], 404)                 # a draft is not up for confirmation

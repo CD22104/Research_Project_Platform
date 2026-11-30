@@ -74,6 +74,9 @@ function cardReply(project, id, pass, answer, now) {
   return replyBox(project, 'c:' + id, [pass ? '确认' : '照样确认', '有意见'], null, cardAnswer(answer), now, null,
     {placeholder: pass ? '补充说明（选「有意见」时写下哪里不同意）' : '检查没过：要照样确认，写下你的原话（为什么）；有意见也写在这里'});
 }
+// the user's reply to a card if it still applies (claims.py live_answer): an objection stops counting once the card is revised
+const liveAnswer = (d, c) => { const a = (d.answers || {})['c:' + c.meta.id] || null;
+  return a && a.answer === '有意见' && a.digest && c.digest && a.digest !== c.digest ? null : a; };
 // a card waiting for the user, as one item of a list of things to answer. x: {id, line, pass, failed: [labels], answer}
 function claimItem(p, x, now) {
   return `<li><div><span class="pill t-todo">确认结论</span> <span class="ttext">结论「${esc(x.line || x.id)}」</span>
@@ -82,7 +85,7 @@ function claimItem(p, x, now) {
     ${cardReply(p.name, x.id, x.pass, x.answer, now)}</li>`;
 }
 const pendingCards = d => tree(d).cards.filter(c => c.meta.status === '待确认').map(c => ({id: c.meta.id, line: tree(d).line(c),
-  pass: tree(d).review(c.meta.id).pass, failed: tree(d).review(c.meta.id).items.filter(i => !i.ok).map(i => i.label), answer: (d.answers || {})['c:' + c.meta.id] || null}));
+  pass: tree(d).review(c.meta.id).pass, failed: tree(d).review(c.meta.id).items.filter(i => !i.ok).map(i => i.label), answer: liveAnswer(d, c)}));
 
 // one question as a row: its state, the question, then the line to stop at (the current card's conclusion)
 function questionRow(d, q, depth) {
@@ -166,14 +169,15 @@ function cardRelated(d, atts) {
 
 function claimDetail(d, c) {
   const T = tree(d), n = d.name, id = c.meta.id, st = T.cstate(id), rv = T.review(id), sec = c.sections || {};
-  const q = T.qById.get(c.meta.question) || null, answer = (d.answers || {})['c:' + id] || null, via = {q: q ? q.meta.id : null, c: id};
+  const q = T.qById.get(c.meta.question) || null, answer = liveAnswer(d, c), via = {q: q ? q.meta.id : null, c: id};
+  const past = !answer && (d.answers || {})['c:' + id] || null;   // an objection to the text before it was revised
   const mdr = t => refs(B.md(t), d);   // only the card's own text: a sample's record is shown as it is
   const box = (title, key) => (sec[key] || '').trim() ? `<div class="sec"><h3>${title}</h3><div class="md">${mdr(sec[key])}</div></div>` : `<div class="sec"><h3>${title}</h3><div class="none">没写</div></div>`;
   const by = T.cards.filter(x => T.cstate(x.meta.id) === '确认' && listOf(x.meta.replaces).includes(id));
   const olds = listOf(c.meta.replaces).map(x => T.cById.get(String(x))).filter(Boolean);
   const said = answer ? `<div class="ans small">你 ${isoAgo(answer.at, d.now)}回复：<b>${esc(cardAnswer(answer).answer || '')}</b>${answer.text ? '　' + esc(answer.text) : ''}` +
     `${answer.override ? `（当时没过的检查：${esc(rv.items.filter(i => listOf(answer.failed).includes(i.key)).map(i => i.label).join('；') || listOf(answer.failed).join('、'))}）` : ''}</div>` : '';
-  const confirm = c.meta.status === '待确认' ? `<div class="sec"><h3>等你确认 <span class="faint">${rv.pass ? '检查通过' : '检查没过：只能「照样确认」，并写下原话'}</span></h3>${cardReply(n, id, rv.pass, answer, d.now)}</div>`
+  const confirm = c.meta.status === '待确认' ? `<div class="sec"><h3>等你确认 <span class="faint">${rv.pass ? '检查通过' : '检查没过：只能「照样确认」，并写下原话'}</span></h3>${past ? `<div class="ctx">你 ${isoAgo(past.at, d.now)}对改之前的版本提过意见：${esc(past.text || '')}。卡已经改过，请重新看。</div>` : ''}${cardReply(n, id, rv.pass, answer, d.now)}</div>`
     : said ? `<div class="sec">${said}</div>` : '';
   const checks = `<div class="sec"><h3>检查 <span class="faint">程序每次读取时现查，不存档</span></h3><ul class="rv">${rv.items.map(i =>
     `<li class="${i.ok ? 'ok' : 'bad'}"><span class="sym">${i.ok ? '✔' : '✗'}</span> ${esc(i.label)}${i.ok ? '' : `<div class="small">${esc(i.note)}</div>`}</li>`).join('')}</ul></div>`;
