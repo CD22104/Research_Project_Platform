@@ -111,7 +111,7 @@ function mapCard(d) {
     ${strip}${m.parts.map(part).join('')}</div></div>`;
 }
 
-// what waits for the user, in a fixed order: blocking to-dos, conclusions to confirm (in the map's order),
+// what waits for the user, in a fixed order: blocking to-dos, conclusions to confirm (claim cards, then attempts in the map's order),
 // decisions, then the rest
 function homeWaiting(d) {
   const p = d.project || {}, name = d.name, answers = d.answers || {}, proj = {name, title: p.title};
@@ -122,6 +122,7 @@ function homeWaiting(d) {
   const cands = work(d).decisions.filter(r => r.meta.status === '候选' || r.meta.status == null);
   return [
     ...todos.filter(t => t.kind === 'blocking').map(t => todoItem(t, proj, d.now)),
+    ...(hasTree(d) ? pendingCards(d).map(x => claimItem(proj, x, d.now)) : []),
     ...pending.map(a => confirmItem(proj, {id: a.meta.id, title: attName(a), proposed: a.meta.proposed,
       conclusion: ((a.sections || {})['结论和原因'] || '').slice(0, 600), answer: answers['a:' + a.meta.id] || null}, d.now)),
     ...todos.filter(t => t.kind === 'decision').map(t => todoItem(t, proj, d.now)),
@@ -140,5 +141,8 @@ function tabHome(d) {
     ${running.length ? `<ul class="hl">${running.map(x => `<li>${statePill(x.state)} <a href="${plink(name, 'runs', runKey(x))}">${esc(ctx(d).label(x))}</a></li>`).join('')}</ul>` : ''}
     <div class="small"><a href="${plink(name, 'timeline')}">${since == null ? '时间线：发生过的事 →' : `你上次来（${B.ago(since, d.now)}）之后有 ${fresh} 处变化 → 时间线`}</a></div></div></div>`;
   const waiting = `<div class="card"><h2>等你 <span class="meta">${wait.length} 条 · 卡着的在前，然后是要确认的结论、要做的决定</span></h2>${wait.length ? `<ul class="tlist">${wait.join('')}</ul>` : '<div class="empty">没有等你的事。</div>'}</div>`;
-  return briefCard(d) + mapCard(d) + `<div class="homegrid"><div>${waiting}</div><div>${going}</div></div>`;
+  const grid = `<div class="homegrid"><div>${waiting}</div><div>${going}</div></div>`;
+  // with a question tree, the tree is what is read first; the map by track folds away below
+  if (hasTree(d)) return briefCard(d) + treeCard(d) + grid + `<details class="foldmap" id="home-map"><summary>按支线看全部实验</summary>${mapCard(d)}</details>`;
+  return briefCard(d) + mapCard(d) + grid;
 }

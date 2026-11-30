@@ -16,7 +16,7 @@ const postJSON = (url, body) => fetch(url, {method: 'POST', headers: {'Content-T
 const getJSON = url => fetch(url).then(r => r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status)));
 
 // ============================================================ routing
-const RESEARCH_TABS = [['home', '首页'], ['method', '方法'], ['flow', '实验'], ['runs', '运行'], ['docs', '文档'], ['setup', '资料']];
+const RESEARCH_TABS = [['home', '首页'], ['tree', '问题'], ['method', '方法'], ['flow', '实验'], ['runs', '运行'], ['docs', '文档'], ['setup', '资料']];
 // 资料 holds three pages of reference material; their own addresses (setup, examples, papers) keep working
 const REF_TABS = [['setup', '实验设置'], ['examples', '数据与样例'], ['papers', '论文']];
 const WORK_TABS = [['tasks', '任务'], ['decisions', '讨论与决定'], ['sessions', '会话'], ['timeline', '时间线'], ['upkeep', '记录维护']];
@@ -246,7 +246,7 @@ function pageTitle(r) {
 }
 
 // ============================================================ 今天: what waits for you, what is stuck, what is moving
-const UPDATE_KIND = {plan: '方案', versions: '版本', tracks: '支线', attempts: '实验', runs: '运行', docs: '文档', figures: '图解', todos: '待办', setup: '实验设置', method: '方法', tasks: '任务', decisions: '决定', papers: '论文'};
+const UPDATE_KIND = {questions: '问题', claims: '结论卡', plan: '方案', versions: '版本', tracks: '支线', attempts: '实验', runs: '运行', docs: '文档', figures: '图解', todos: '待办', setup: '实验设置', method: '方法', tasks: '任务', decisions: '决定', papers: '论文'};
 function projectCard(p, now) {
   const act = p.active_runs || [], tasks = p.tasks_open || [];
   const seen = lastSeenOf(p.name), upd = Object.entries(p.updated_kinds || {}).filter(([, t]) => seen != null && t > seen).map(([k]) => UPDATE_KIND[k]).filter(Boolean);
@@ -277,6 +277,9 @@ function inboxItems(pj, now) {
     for (const a of (p.pending || []).filter(x => x.needs.includes('结论待确认') && typeof x.id === 'string'))
       out.push({rank: a.answer ? 5 : 2, html: line(p, '<span class="pill t-todo">确认结论</span>', `尝试「${a.title || a.id}」${a.proposed ? '，建议：' + a.proposed : ''}`,
         plink(p.name, 'flow', 'a:' + a.id), '看一页纸再确认')});
+    for (const x of p.claims_pending || [])
+      out.push({rank: x.answer ? 5 : 2, html: line(p, '<span class="pill t-todo">确认结论</span>', `结论「${x.line || x.id}」${x.pass ? '' : '（检查没过）'}`,
+        plink(p.name, 'tree', 'c:' + x.id), '看结论卡再确认')});
     for (const t of p.todos || [])
       out.push({rank: t.answer ? 5 : t.kind === 'blocking' ? 0 : t.kind === 'decision' ? 3 : 4,
         html: line(p, `<span class="pill t-${t.kind === 'whenever' ? 'other' : 'todo'}">${KIND[t.kind] || '待办'}</span>`, t.text, '#/todo', '回复')});
@@ -372,7 +375,7 @@ const KIND_ORDER = {blocking: 0, decision: 1};
 const kindRank = t => KIND_ORDER[t.kind] ?? 2;
 const isoAgo = (iso, now) => iso ? B.ago(Date.parse(iso) / 1000, now) : '';
 // the reply part of a to-do or of an attempt waiting for confirmation
-function replyBox(project, id, choices, recommend, answer, now, progress) {
+function replyBox(project, id, choices, recommend, answer, now, progress, opts = {}) {
   const key = project + '|' + id;
   if (answer && !ui.editing[key]) {
     const stage = progress && progress.state === '已领取' ? '<span class="pill t-run">会话已领取，正在处理</span>'
@@ -387,7 +390,7 @@ function replyBox(project, id, choices, recommend, answer, now, progress) {
   return `<div class="reply" data-key="${esc(key)}" data-p="${esc(project)}" data-id="${esc(id)}">
     ${choices.length ? `<div class="opts">${choices.map(o => `<button class="opt${pick === o ? ' on' : ''}" data-opt="${esc(o)}">${esc(o)}` +
       `${o === recommend ? '<span class="rec">建议</span>' : ''}</button>`).join('')}</div>` : ''}
-    <textarea rows="2" data-draft="${esc(key)}" placeholder="${choices.length ? '补充说明（可选）' : '写下你的回复'}">${esc(draft)}</textarea>
+    <textarea rows="2" data-draft="${esc(key)}" placeholder="${esc(opts.placeholder || (choices.length ? '补充说明（可选）' : '写下你的回复'))}">${esc(draft)}</textarea>
     <div class="ract"><button class="send" data-send="${esc(key)}">提交回复</button>
       ${project !== '_shared' ? `<label class="direct" title="不勾：等你在项目会话里说「处理回复」。勾上：几分钟内由一个会话自动处理这条，结果写回待办"><input type="checkbox" data-direct="${esc(key)}"${ui.direct[key] ? ' checked' : ''}> 直接处理</label>` : ''}
       ${answer ? `<a href="#" data-cancel="${esc(key)}">取消</a>` : ''}<span class="rerr">${esc(ui.err[key] || '')}</span></div></div>`;
@@ -419,11 +422,13 @@ function todoEntries(pj) {
       add(p, 'confirm', 'a:' + a.id, `尝试「${a.title || a.id}」的结论`, {a, answer: a.answer, rank: 1, href: plink(p.name, 'flow', 'a:' + a.id)});
     for (const x of p.decisions_candidate || [])
       add(p, 'decision', 'd:' + x.id, `决定「${x.title}」`, {x, answer: x.answer, rank: 1, href: plink(p.name, 'decisions', x.id)});
+    for (const x of p.claims_pending || [])
+      add(p, 'claim', 'c:' + x.id, `结论「${x.line || x.id}」`, {x, answer: cardAnswer(x.answer), rank: 1, href: plink(p.name, 'tree', 'c:' + x.id)});
   }
   for (const t of openTodos(pj.todos)) add(null, 'todo', String(t.id), t.text, {t, answer: t.answer, rank: kindRank(t), href: null});
   return out;
 }
-const ENTRY_LABEL = {confirm: ['确认结论', 'todo'], decision: ['采纳决定', 'todo']};
+const ENTRY_LABEL = {confirm: ['确认结论', 'todo'], claim: ['确认结论', 'todo'], decision: ['采纳决定', 'todo']};
 function entryPill(e) {
   if (e.type !== 'todo') return `<span class="pill t-${ENTRY_LABEL[e.type][1]}">${ENTRY_LABEL[e.type][0]}</span>`;
   return e.t.kind && KIND[e.t.kind] ? `<span class="pill t-${e.t.kind === 'whenever' ? 'other' : 'todo'}">${KIND[e.t.kind]}</span>` : '<span class="pill t-other">待办</span>';
@@ -440,6 +445,7 @@ const STAGES = [['blocked', '受阻'], ['taken', '会话正在处理'], ['auto',
 function entryFull(e, now) {
   if (e.type === 'confirm') return confirmItem(e.p, e.a, now);
   if (e.type === 'decision') return decisionItem(e.p, e.x, now);
+  if (e.type === 'claim') return claimItem(e.p, e.x, now);
   return todoItem(e.t, e.p, now);
 }
 function answeredRow(e, now) {
@@ -674,7 +680,8 @@ function pageProject(r) {
   const W = work(d), since = lastSeenOf(d.name), fresh = since == null ? 0 : timelineOf(d).filter(e => e.t > since).length;
   const openTasks = W.tasks.filter(t => TASK_COLS.includes(t.meta.status)).length, cands = W.decisions.filter(x => x.state === '候选').length;
   const mySessions = S.sessions ? S.sessions.sessions.filter(x => x.project === d.name && x.live).length : null;
-  const counts = {home: fresh ? fresh + ' 新' : null, method: methodIndex(d).steps.length || null, flow: d.attempts.length || null, setup: null, runs: d.runs.length,
+  const toConfirm = hasTree(d) ? pendingCards(d).filter(x => !x.answer).length : 0;
+  const counts = {home: fresh ? fresh + ' 新' : null, tree: toConfirm ? toConfirm + ' 待确认' : (d.questions || []).length || null, method: methodIndex(d).steps.length || null, flow: d.attempts.length || null, setup: null, runs: d.runs.length,
     examples: (d.example.probe_head || []).length || null,
     docs: docItems(d).length ? (unread ? `${unread} 未看 / ${docItems(d).length}` : docItems(d).length) : null,
     papers: papers.length ? (papers.length - papersRead ? `${papers.length - papersRead} 未读 / ${papers.length}` : papers.length) : null,
@@ -693,11 +700,11 @@ function pageProject(r) {
     ${p.full_title && !ui.renaming ? `<div class="small fulltitle">${esc(d.name)} · 原名：${esc(p.full_title)}</div>` : `<div class="small fulltitle">${esc(d.name)}</div>`}
     ${projectHero(d)}
     <nav class="ptabs">${[['研究', RESEARCH_TABS], ['工作', WORK_TABS]].map(([g, tabs]) => `<span class="pgrp">${g}</span>` +
-      tabs.map(([k, label]) => `<a class="ptab${k === navTab(r.tab) ? ' on' : ''}${k === 'upkeep' ? ' quiet' : ''}" href="${plink(d.name, k)}">${label}` +
+      tabs.filter(([k]) => k !== 'tree' || hasTree(d)).map(([k, label]) => `<a class="ptab${k === navTab(r.tab) ? ' on' : ''}${k === 'upkeep' ? ' quiet' : ''}" href="${plink(d.name, k)}">${label}` +
       (counts[k] ? `<span class="cnt">${counts[k]}</span>` : '') + '</a>').join('')).join('<span class="psep"></span>')}</nav>`;
   const refNav = navTab(r.tab) === 'setup' ? `<div class="refnav chips">${REF_TABS.map(([k, label]) => `<a class="chip${k === r.tab ? ' on' : ''}" href="${plink(d.name, k)}">${label}` +
     `${k === 'papers' && papers.length ? ` <span class="small">${papers.length - papersRead ? `${papers.length - papersRead} 未读 / ` : ''}${papers.length}</span>` : ''}</a>`).join('')}</div>` : '';
-  const body = refNav + {home: tabHome, method: tabMethod, flow: tabFlow, setup: setupCard, runs: tabRuns, examples: (d, r) => dataSamplesCard(d) + tabExamples(d, r), docs: tabDocs, papers: tabPapers,
+  const body = refNav + {home: tabHome, tree: tabTree, method: tabMethod, flow: tabFlow, setup: setupCard, runs: tabRuns, examples: (d, r) => dataSamplesCard(d) + tabExamples(d, r), docs: tabDocs, papers: tabPapers,
     tasks: tabTasks, decisions: tabDecisions, sessions: tabSessions, timeline: tabTimeline, upkeep: tabUpkeep}[r.tab](d, r);
   return head + notices(d) + withTerms(body, d);
 }
@@ -1244,7 +1251,7 @@ function attemptDetail(d, a, L) {
     ${pre ? `<div class="md">${B.md(pre)}</div>` : ''}${extra.map(x => box(esc(x), sec[x], '（空）')).join('')}</details>` : '';
   const nav = (prev || next) ? `<div class="stepnav">${prev ? `<a href="${plink(name, 'flow', 'a:' + attKey(prev))}">← 上一步：${esc(attName(prev))}</a>` : '<span></span>'}
     ${next ? `<a href="${plink(name, 'flow', 'a:' + attKey(next))}">下一步：${esc(attName(next))} →</a>` : ''}</div>` : '';
-  return `<div class="detail">${crumbs(d, {version: ver, track: t})}
+  return `<div class="detail">${treePathFor(d, {attempt: a})}${crumbs(d, {version: ver, track: t})}
     <h2>${esc(attName(a))} ${m.status === '计划中' ? '<span class="pill t-other">计划中</span>' : B.pill(m.status)}${pend.length ? ` <span class="todo">${needsLabel(pend)}</span>` : ''}</h2>
     <div class="dmeta"><span>${esc(attDate(a)) || '没有日期'}</span>${k >= 0 ? `<span>这条支线的第 ${k + 1} / ${siblings.length} 次尝试</span>` : '<span>没有归属支线</span>'}<span>${esc(a.file)}</span></div>
     ${methodIndex(d).stepsOfAttempt(a).length ? `<div class="chips mstepsof"><span class="small">改的是方法里的：</span>${methodIndex(d).stepsOfAttempt(a).map(x => stepLink(d, x)).join('')}</div>` : ''}
@@ -1587,7 +1594,7 @@ function runDetail(d, x) {
     `</table></div>${allN > cols.length || ui.runAllCols ? `<div class="small"><a href="#" data-runallcols>${ui.runAllCols ? '只显示主要列' : `显示全部列（${allN}）`}</a></div>` : ''}` : '<div class="none">没有指标</div>';
   const samples = x.samples_head || [];
   const sampleCols = [...new Set(samples.flatMap(o => Object.keys(B.flatten(o))))].slice(0, 8);
-  return `<div class="detail">${crumbs(d, p)}<h2>${esc(c.label(x))} ${B.pill(rr.status)} ${statePill(x.state)}</h2>
+  return `<div class="detail">${treePathFor(d, {run: x})}${crumbs(d, p)}<h2>${esc(c.label(x))} ${B.pill(rr.status)} ${statePill(x.state)}</h2>
     <div class="dmeta">${facts.map(([k, v]) => `<span><span class="small">${k}</span> ${esc(v)}</span>`).join('')}</div>
     <div class="sec first"><h3>指标</h3>${metricsHtml}</div>
     ${s && s.keys && s.keys.length ? `<div class="sec"><h3>曲线</h3><div class="charts">${s.keys.slice(0, 12).map(k => B.chart(s.points, k)).join('')}</div>
@@ -1823,7 +1830,9 @@ async function sendReply(key) {
   btn.disabled = true; btn.textContent = '提交中…';
   try {
     const direct = !!(box.querySelector('[data-direct]') || {}).checked;
-    await postJSON('/api/answer', {project: box.dataset.p, id: box.dataset.id, answer, text, ...(direct ? {mode: '直接处理'} : {})});
+    // a claim card whose review has not passed: 照样确认 is 确认 with override, and the server asks for the user's words
+    const sent = box.dataset.id.startsWith('c:') && answer === '照样确认' ? {answer: '确认', override: true} : {answer};
+    await postJSON('/api/answer', {project: box.dataset.p, id: box.dataset.id, ...sent, text, ...(direct ? {mode: '直接处理'} : {})});
     delete ui.pick[key]; delete ui.draft[key]; delete ui.editing[key]; delete ui.err[key]; delete ui.direct[key];
     await refreshAfterWrite(box.dataset.p);
   } catch (err) {

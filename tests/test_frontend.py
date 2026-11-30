@@ -20,6 +20,8 @@ from urllib.parse import unquote
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
+sys.path.insert(0, HERE)
+import treefix  # noqa: E402
 FIXTURES = os.path.join(HERE, "fixtures", "projects")
 CHROME = shutil.which("chromium-browser") or shutil.which("chromium") or shutil.which("google-chrome")
 
@@ -255,7 +257,7 @@ class Pages(unittest.TestCase):
         for k, (dom, errors) in self.pages.items():
             with self.subTest(route=k):
                 self.assertEqual(errors, [])
-                self.assertEqual(len(re.findall(r"<script\b", dom)), 6)  # site.js + common.js + work.js + design.js + home.js + app.js only
+                self.assertEqual(len(re.findall(r"<script\b", dom)), 7)  # site.js + common.js + work.js + design.js + home.js + tree.js + app.js only
 
     def test_sidebar_and_titles(self):
         d = self.pages["p_overview"][0]
@@ -795,6 +797,187 @@ class Interactions(unittest.TestCase):
         self.assertEqual(out["fig_marked"], "看过")                     # a figure is marked the same way
         self.assertTrue(out["fig_kept"])                                # re-rendering the page keeps the open figure's frame
         self.assertEqual(out["fig_probes"], [{"ran": True, "parent": "blocked", "storage": "blocked", "fetch": "blocked"}])  # loaded once, isolated
+
+
+def make_tree(root):
+    """The tree project plus a card that fails its review; its one sample must be shown as text, as it is."""
+    board = treefix.make_tree(root)
+    nasty = {"run": "r2", "id": "s9", "role": "支持", "why": "<b>why</b>",
+             "record": {"id": "s9", "output": "<img src=x onerror=alert(1)> {{a:2026-11-10-warmup}}"}}
+    treefix.add_card(board, "thin", question="length", samples=[nasty])
+
+
+TREE_ROUTES = {"home": "#/p/tree/home", "tree": "#/p/tree/tree", "q": "#/p/tree/tree/q:warmup", "root": "#/p/tree/tree/q:stable",
+               "card": "#/p/tree/tree/c:warmup-helps", "thin": "#/p/tree/tree/c:thin", "ghost": "#/p/tree/tree/c:ghost",
+               "attempt": "#/p/tree/flow/a:2026-11-10-warmup", "attempt_via": "#/p/tree/flow/a:2026-11-10-warmup?q=warmup&c=warmup-helps",
+               "run": "#/p/tree/runs/r2?c=warmup-helps", "todo": "#/todo", "overview": "#/overview",
+               "old_home": "#/p/demo/home", "old_tree": "#/p/demo/tree", "old_attempt": "#/p/demo/flow/a:2026-11-10-lr-sweep"}
+TREE_CLICKS = """<script>
+const wait = ms => new Promise(r => setTimeout(r, ms));
+(async () => {
+  const out = {};
+  await wait(800);
+  location.hash = '#/p/tree/tree/c:thin'; await wait(700);
+  const box = () => document.querySelector('#main .reply[data-id="c:thin"]');
+  out.options = [...box().querySelectorAll('.opt')].map(x => x.textContent);
+  box().querySelector('.opt').click();                       // 照样确认, with no words yet
+  box().querySelector('.send').click(); await wait(600);
+  out.refused = box() ? box().querySelector('.rerr').textContent : 'gone';
+  box().querySelector('textarea').value = '照样确认：样本我另外看过';
+  box().querySelector('.send').click(); await wait(900);
+  out.said = (document.querySelector('#main .ans') || {textContent: ''}).textContent.replace(/\\s+/g, ' ').trim();
+  location.hash = '#/p/tree/tree'; await wait(500);
+  out.length_row = document.querySelector('#main .qrow[data-q="length"] .pill').textContent;
+  location.hash = '#/p/tree/tree/c:warmup-helps'; await wait(500);
+  const ok = document.querySelector('#main .reply[data-id="c:warmup-helps"]');
+  out.ok_options = [...ok.querySelectorAll('.opt')].map(x => x.textContent);
+  ok.querySelector('.opt').click(); ok.querySelector('.send').click(); await wait(900);
+  location.hash = '#/p/tree/home'; await wait(500);
+  out.warmup_row = document.querySelector('#main .qrow[data-q="warmup"] .pill').textContent;
+  out.waiting = [...document.querySelectorAll('#main .tlist .ans b')].map(x => x.textContent);
+  const pre = document.createElement('pre'); pre.id = 'clicks'; pre.textContent = JSON.stringify(out); document.body.appendChild(pre);
+})();
+<\\/script></body>"""
+
+
+@unittest.skipUnless(CHROME, "Chromium not installed")
+class Tree(unittest.TestCase):
+    """The question tree: questions → claim cards → attempts → runs → samples, and the way back up."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp()
+        cls.proc, cls.base, cls.log = start_server(REPO, cls.tmp, prepare=make_tree)
+        cls.pages = {k: dump(cls.base + v, 4000) for k, v in TREE_ROUTES.items()}
+
+    @classmethod
+    def tearDownClass(cls):
+        stop_server(cls.proc, cls.log)
+        shutil.rmtree(cls.tmp)
+
+    def m(self, key):
+        self.assertEqual(self.pages[key][1], [])                              # no JS errors
+        return main_html(self.pages[key][0])
+
+    def text(self, key):
+        return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", self.m(key))))
+
+    def test_home_starts_with_the_tree(self):
+        h = self.m("home")
+        self.assertIn('<a class="ptab" href="#/p/tree/tree">问题', h)
+        self.assertLess(h.index("问题树"), h.index("等你"))
+        self.assertLess(h.index("等你"), h.index("按支线看全部实验"))            # the map by track folds away below
+        self.assertIn('<details class="foldmap" id="home-map">', h)
+        rows = re.findall(r'data-q="([^"]+)">\s*<div class="m1"><span class="pill t-(\w+)">([^<]+)</span>', h)
+        self.assertEqual(rows, [("stable", "other", "没开始"), ("length", "todo", "待确认"), ("warmup", "todo", "待确认")])
+        self.assertIn('style="margin-left:22px" data-q="warmup"', h)             # one level down
+        self.assertIn("加预热之后准确率更高。", h)                                 # the line to stop at
+        self.assertIn('href="#/p/tree/tree/c%3Awarmup-helps">看结论卡 →</a>', h)
+        self.assertIn("研究问题</span>怎样让训练更稳？", h)
+        t = self.text("home")
+        self.assertIn("确认结论 结论「加预热之后准确率更高。」", t)                 # waits for the user, with its own reply box
+        self.assertIn("检查没过：样本原文（至少 3 条，含反例）", t)
+        self.assertIn('data-id="c:warmup-helps"', h)
+
+    def test_a_project_without_questions_looks_as_before(self):
+        h = self.m("old_home")
+        for part in ("问题树", "按支线看全部实验", "foldmap", 'href="#/p/demo/tree"'):
+            self.assertNotIn(part, h)
+        self.assertIn("项目地图", h)
+        self.assertNotIn("qpath", self.m("old_attempt"))
+        self.assertIn("这个项目还没有问题树", self.m("old_tree"))
+
+    def test_question_page(self):
+        q = self.m("q")
+        self.assertIn('<div class="crumbs qpath"><a href="#/p/tree/home">问题树项目</a> <span class="small">›</span> <a href="#/p/tree/tree/q%3Astable">训练开头为什么不稳？</a></div>', q)
+        self.assertIn("预热能不能稳住开头？", q)
+        self.assertIn('href="#/p/tree/flow/a%3A2026-11-10-warmup?q=warmup"', q)   # down to the attempt, remembering the way
+        self.assertIn("检查通过", q)
+        root = self.text("root")
+        self.assertIn("还没有结论。", root)
+        self.assertIn("子问题 2", root)
+
+    def test_claim_card_has_the_numbers_and_the_samples(self):
+        c, t = self.m("card"), self.text("card")
+        self.assertIn('<span class="pill t-todo">待确认</span> <span class="pill t-ok">检查通过</span>', c)
+        self.assertIn("训练开头为什么不稳？", c)                                  # the way back up
+        self.assertIn("预热能不能稳住开头？", c)
+        nums = re.findall(r'<td class="num">([^<]+)</td>', c)
+        self.assertEqual(nums, ["0.7900", "0.8100"])                               # read from the run records
+        self.assertIn('<a class="ref" href="#/p/tree/runs/r1"', c)                # and the text cites them
+        self.assertEqual(re.findall(r'<div class="csample"><div class="m1"><span class="pill t-\w+">([^<]+)</span>', c), ["支持", "反例", "拿不准"])
+        self.assertEqual(c.count("和运行里的原文一致"), 3)
+        self.assertIn('"gold": "a"', c)
+        self.assertIn('href="#/p/tree/flow/a%3A2026-11-10-warmup?q=warmup&amp;c=warmup-helps"', c)
+        self.assertIn('href="#/p/tree/runs/r2?q=warmup&amp;c=warmup-helps"', c)
+        self.assertEqual(re.findall(r'<button class="opt[^"]*" data-opt="([^"]+)"', c), ["确认", "有意见"])
+        self.assertEqual(c.count('<li class="ok">'), 5)
+        self.assertIn('<span class="k">想回答</span>预热有没有用？', c)            # the attempt has no 所以 yet: not passed off as one
+        self.assertIn("别的解释", t)
+        self.assertIn("找不到「c:ghost」", self.m("ghost"))
+
+    def test_a_card_that_fails_its_review(self):
+        c, t = self.m("thin"), self.text("thin")
+        self.assertIn("检查没过 1 项", t)
+        self.assertEqual(re.findall(r'<button class="opt[^"]*" data-opt="([^"]+)"', c), ["照样确认", "有意见"])
+        self.assertIn("只有 1 条样本，至少 3 条；没有反例；样本 r2 / s9：运行里没留这条，核对不了", t)
+        self.assertIn("&lt;img src=x onerror=alert(1)&gt; {{a:2026-11-10-warmup}}", c)   # a sample is text, shown as it is
+        self.assertIn("&lt;b&gt;why&lt;/b&gt;", c)
+        self.assertNotIn("<img src=x", c)
+
+    def test_the_path_on_attempt_and_run_pages(self):
+        a = self.m("attempt")
+        self.assertIn('<div class="crumbs qpath"><a href="#/p/tree/home">问题树项目</a>', a)
+        self.assertIn('<a href="#/p/tree/tree/q%3Awarmup">预热能不能稳住开头？</a>', a)
+        self.assertNotIn("结论：", a.split("</div>")[0])
+        via = self.m("attempt_via")
+        self.assertIn('<a href="#/p/tree/tree/c%3Awarmup-helps">结论：加预热之后准确率更高。</a>', via)
+        r = self.m("run")
+        path = re.search(r'<div class="crumbs qpath">(.*?)</div>', r, re.S).group(1)
+        self.assertEqual(re.sub(r"<[^>]+>", "", path).split(" › "),
+                         ["问题树项目", "训练开头为什么不稳？", "预热能不能稳住开头？", "结论：加预热之后准确率更高。", "预热能否稳住训练", "运行 r2"])
+
+    def test_cards_wait_on_the_todo_and_today_pages(self):
+        self.assertIn("结论「加预热之后准确率更高。」", self.text("todo"))
+        self.assertIn('data-id="c:thin"', self.m("todo"))
+        o = self.m("overview")
+        self.assertIn('href="#/p/tree/tree/c%3Athin">看结论卡再确认 →</a>', o)
+        self.assertIn("（检查没过）", o)
+
+    def test_confirming_in_the_page(self):
+        tmp = tempfile.mkdtemp()
+        try:
+            repo = os.path.join(tmp, "repo")
+            os.mkdir(repo)
+            for part in ("platform", "skill"):
+                shutil.copytree(os.path.join(REPO, part), os.path.join(repo, part), ignore=shutil.ignore_patterns("__pycache__"))
+            page = os.path.join(repo, "platform", "index.html")
+            with open(page, encoding="utf-8") as f:
+                text = f.read()
+            with open(page, "w", encoding="utf-8") as f:
+                f.write(text.replace("</body>", TREE_CLICKS.replace("<\\/script>", "</" + "script>"), 1))
+            proc, base, log = start_server(repo, tmp, prepare=make_tree)
+            try:
+                dom, errors = dump(base + "#/overview", 12000)
+            finally:
+                stop_server(proc, log)
+            with open(os.path.join(tmp, "projects", "tree", "board", "answers.jsonl"), encoding="utf-8") as f:
+                rows = [json.loads(l) for l in f]
+        finally:
+            shutil.rmtree(tmp)
+        self.assertEqual(errors, [])
+        m = re.search(r'<pre id="clicks">(.*?)</pre>', dom, re.S)
+        self.assertTrue(m, "click script did not finish")
+        out = json.loads(html.unescape(m.group(1)))
+        self.assertEqual(out["options"], ["照样确认", "有意见"])
+        self.assertIn("要写下你的原话", out["refused"])                           # the server's answer, shown in the box
+        self.assertIn("照样确认 照样确认：样本我另外看过", out["said"])
+        self.assertEqual(out["ok_options"], ["确认", "有意见"])
+        self.assertEqual((out["length_row"], out["warmup_row"]), ("已回答", "已回答"))   # counted at once
+        self.assertEqual(sorted(out["waiting"]), ["照样确认", "确认"])
+        self.assertEqual([(r["id"], r["answer"], r.get("override"), r.get("failed")) for r in rows],
+                         [("c:thin", "确认", True, ["samples"]), ("c:warmup-helps", "确认", None, None)])
+        self.assertTrue(all(len(r["digest"]) == 64 for r in rows))
 
 
 if __name__ == "__main__":

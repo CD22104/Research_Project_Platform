@@ -412,6 +412,21 @@ details.mpart>summary{cursor:pointer}
 .xrow .m1 a{color:var(--text)}
 .xrow .m2{font-size:13px;margin-top:3px}
 .xrow .m4{margin-top:4px;color:var(--muted)}
+/* ---------- question tree, claim cards */
+.qtree .qrow .m2 .small{margin-left:6px}
+.qpath{color:var(--muted)}
+.qalso{margin:-2px 0 6px}
+details.foldmap{margin-top:14px}
+details.foldmap>summary{cursor:pointer;color:var(--accent);font-size:13px;padding:4px 2px}
+.csample{padding:8px 10px;margin:6px 0;border:1px solid var(--line);border-radius:6px}
+.csample .m1{display:flex;gap:8px;align-items:baseline;font-size:14px}
+.csample pre.sample{margin-top:6px}
+.chk.s-ok{color:var(--free)} .chk.s-bad{color:var(--full)} .chk.s-todo{color:var(--busy)}
+ul.rv{list-style:none;margin:0;padding:0}
+ul.rv li{padding:3px 0;font-size:14px}
+ul.rv li .small{margin-left:1.6em}
+ul.rv li.ok .sym{color:var(--free)} ul.rv li.bad .sym{color:var(--full)}
+.evruns{margin:-2px 0 8px 12px}
 /* ---------- dataset samples (实验设置, 样例) */
 tr.dsamp>td{border-bottom:1px solid var(--line);padding:0 12px 8px}
 details.samples>summary{cursor:pointer;font-size:13px;color:var(--accent);padding:4px 0}
@@ -710,6 +725,7 @@ table.sess .bar i{background:var(--bar)}
 <script src="work.js"></script>
 <script src="design.js"></script>
 <script src="home.js"></script>
+<script src="tree.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
