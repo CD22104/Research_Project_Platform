@@ -21,6 +21,7 @@ A run of a core attempt (core: true in the attempt's front matter) refuses to st
 The record format is the skill research-board's references/board-format.md (run.json). Standard library only.
 """
 import datetime
+import hashlib
 import json
 import os
 import pathlib
@@ -45,6 +46,7 @@ ARTIFACT_TYPES = {".png", ".jpg", ".jpeg", ".svg", ".json", ".md"}  # what the c
 MAX_PENDING = 20000                       # lines kept in memory while the shared disk refuses writes
 ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 FALLBACK_DIR = pathlib.Path.home() / ".local" / "state" / "boardrun"
+RECORD_VERSION = 2                        # 2: the record is not edited once the run has ended (the console checks runs that say so)
 HEARTBEAT_S = 60                          # seconds between heartbeat touches
 
 
@@ -219,6 +221,93 @@ def code_dir(project):
     return project
 
 
+PIN_FILES = 20000   # files of one path that are hashed; a directory with more gets no fingerprint
+
+
+def _file_sha(path, cache):
+    """sha256 of a file's content; remembered by path, size and mtime so a large dataset is read once."""
+    st = os.stat(path)
+    key = "%s|%d|%d" % (path, st.st_size, st.st_mtime_ns)
+    if key not in cache:
+        h = hashlib.sha256()
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+        cache[key] = h.hexdigest()
+    cache["__used__"].add(key)
+    return cache[key]
+
+
+def _path_sha(base, rel, cache):
+    """Fingerprint of a file, or of every file under a directory (names and contents); None if it cannot be read."""
+    path = os.path.realpath(os.path.join(str(base), os.path.expanduser(rel)))
+    if os.path.isfile(path):
+        return _file_sha(path, cache)
+    if not os.path.isdir(path):
+        return None
+    files = sorted(os.path.join(d, f) for d, _, names in os.walk(path) for f in names)
+    if len(files) > PIN_FILES:
+        return None
+    h = hashlib.sha256()
+    for f in files:
+        h.update(("%s\0%s\n" % (os.path.relpath(f, path), _file_sha(f, cache))).encode())
+    return h.hexdigest()
+
+
+def fingerprints(project, code=None, state_dir=None):
+    """What the run's numbers depend on besides the commit, as fingerprints the console compares later:
+    {"data": {dataset id: sha256 | None}, "metric_code": sha256 | None}, or {} when board/setup.json names nothing.
+
+    setup.json: a dataset's "path" (a file or a directory, or a list of them; relative to the project) and
+    "metric_code" (the files that compute the metrics; relative to the code directory). A path that
+    cannot be read gives None. Never raises: a run is not stopped for this.
+    """
+    try:
+        with open(os.path.join(str(project), "board", "setup.json"), encoding="utf-8") as f:
+            setup = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(setup, dict):
+        return {}
+    paths = lambda v: [x for x in (v if isinstance(v, list) else [v]) if isinstance(x, str) and x.strip()]
+    named = [d for d in setup.get("datasets") or [] if isinstance(d, dict) and isinstance(d.get("id"), str) and paths(d.get("path"))]
+    if not named and not paths(setup.get("metric_code")):
+        return {}   # nothing to pin: nothing is read and nothing is remembered
+    state = pathlib.Path(state_dir or os.path.expanduser("~/.local/state/research-board/pins"))
+    memo = state / (hashlib.sha256(str(project).encode()).hexdigest()[:16] + ".json")
+    try:
+        cache = json.loads(memo.read_text(encoding="utf-8"))
+        cache = cache if isinstance(cache, dict) else {}
+    except (OSError, ValueError):
+        cache = {}
+    cache["__used__"] = set()
+
+    def combined(base, items):
+        try:
+            shas = [_path_sha(base, x, cache) for x in items]
+        except OSError:
+            return None
+        if any(x is None for x in shas):
+            return None
+        return shas[0] if len(shas) == 1 else hashlib.sha256("\n".join(shas).encode()).hexdigest()
+
+    out = {}
+    data = {d["id"]: combined(project, paths(d["path"])) for d in named}
+    if data:
+        out["data"] = data
+    if paths(setup.get("metric_code")):
+        out["metric_code"] = combined(code or project, paths(setup["metric_code"]))
+    try:   # keep only what this call used, so the memo does not grow
+        used = cache.pop("__used__")
+        state.mkdir(parents=True, exist_ok=True)
+        tmp = memo.with_suffix(".tmp.%d" % os.getpid())
+        tmp.write_text(json.dumps({k: v for k, v in cache.items() if k in used}), encoding="utf-8")
+        os.replace(tmp, memo)
+    except OSError:
+        pass
+    return out
+
+
 def _number(x):
     return isinstance(x, (int, float)) and not isinstance(x, bool)
 
@@ -238,7 +327,7 @@ class Run:
     """
 
     def __init__(self, attempt, kind="eval", config=None, resumed_from=None, run_id=None, project_dir=None,
-                 max_samples=MAX_SAMPLES, task=None, allow_dirty=False, heartbeat_s=HEARTBEAT_S):
+                 max_samples=MAX_SAMPLES, task=None, allow_dirty=False, heartbeat_s=HEARTBEAT_S, pins_dir=None):
         if attempt is not None and not (isinstance(attempt, str) and attempt):
             raise ValueError("attempt must be an attempt id or None")
         if not (isinstance(kind, str) and kind):
@@ -264,12 +353,19 @@ class Run:
             raise NoExpectation(why)
         self.dir = self.project / "board" / "runs" / self.id
         self.dir.mkdir(parents=True, exist_ok=False)  # a resumed run gets a new id; never overwrite a record
-        self.record = {"id": self.id, "kind": kind, "attempt": attempt, "status": RUNNING,
+        self.record = {"id": self.id, "boardrun": RECORD_VERSION, "kind": kind, "attempt": attempt, "status": RUNNING,
                        "server": socket.gethostname().split(".")[0], "gpus": _gpus(), "pid": os.getpid(),
                        "tmux": _tmux(), "started": _now(), "ended": None, "commit": commit, "task": task,
                        "resumed_from": resumed_from, "config": dict(config or {}), "metrics": {}, "artifacts": {}}
         if code != self.project:
             self.record["code_dir"] = str(code)
+        try:   # fingerprints of the data and the metric code named in setup.json: a claim card is pinned to them
+            pins = fingerprints(self.project, code, pins_dir)
+        except Exception as e:
+            pins = {}
+            warnings.warn("boardrun %s: fingerprints not recorded: %s" % (self.id, e), RuntimeWarning)
+        if pins:
+            self.record["pins"] = pins
         self.max_samples, self.n_samples = max_samples, 0
         self._pending = {"metrics.jsonl": [], "samples.jsonl": []}
         self._dirty, self._warned, self._finished = False, set(), False

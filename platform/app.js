@@ -277,6 +277,8 @@ function inboxItems(pj, now) {
     for (const a of (p.pending || []).filter(x => x.needs.includes('结论待确认') && typeof x.id === 'string'))
       out.push({rank: a.answer ? 5 : 2, html: line(p, '<span class="pill t-todo">确认结论</span>', `尝试「${a.title || a.id}」${a.proposed ? '，建议：' + a.proposed : ''}`,
         plink(p.name, 'flow', 'a:' + a.id), '看一页纸再确认')});
+    for (const x of p.claims_stale || [])
+      out.push({rank: 2, html: line(p, '<span class="pill t-part">结论过期</span>', `结论「${x.line || x.id}」：${(x.why || [])[0] || ''}`, plink(p.name, 'tree', 'c:' + x.id), '看新旧数字')});
     for (const x of p.claims_pending || [])
       out.push({rank: x.answer ? 5 : 2, html: line(p, '<span class="pill t-todo">确认结论</span>', `结论「${x.line || x.id}」${x.pass ? '' : '（检查没过）'}`,
         plink(p.name, 'tree', 'c:' + x.id), '看结论卡再确认')});
@@ -659,7 +661,7 @@ function ensureDetail(name, force = false) {
     const d = await res.json(), old = S.detail[name];
     const same = k => JSON.stringify(old[k]) === JSON.stringify(d[k]);
     changed = !old || old.scanned_at !== d.scanned_at || !same('stale') || !same('scan') || !same('project') || !same('answers') || !same('marks')
-      || !same('paper_marks') || !same('papers_elsewhere');
+      || !same('paper_marks') || !same('papers_elsewhere') || !same('seen_at');
     S.detail[name] = d; S.missing[name] = false;
   }).catch(() => {}).finally(() => {
     S.loading[name] = false; S.fetchedAt[name] = Date.now();
@@ -1887,6 +1889,15 @@ document.addEventListener('click', e => {
     else { const k = sb.dataset.sbk, v = sb.dataset.sbv, had = st.where.some(([a, b]) => a === k && b === v);
       st.where = st.where.filter(([a]) => a !== k).concat(had ? [] : [[k, v]]); st.offset = 0; }
     render(); return;
+  }
+  const seen = t.closest('[data-seen]');   // 这些我看过了: changes are counted from now on
+  if (seen) {
+    const r = route();
+    seen.disabled = true;
+    postJSON('/api/mark', {project: r.name, seen: seen.dataset.seen})
+      .then(() => { S.fetchedAt[r.name] = 0; return refreshAfterWrite(r.name); })
+      .catch(err => { seen.disabled = false; alert('没有保存：' + err.message); });
+    return;
   }
   const mk = t.closest('[data-mark]');
   if (mk) {

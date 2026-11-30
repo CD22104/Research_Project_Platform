@@ -4,6 +4,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -96,7 +97,7 @@ class Review(unittest.TestCase):
     def test_a_complete_card_passes(self):
         r = C.claim_review(card(), PROJECT)
         self.assertTrue(r["pass"], r)
-        self.assertEqual([i["key"] for i in r["items"]], ["sections", "evidence", "numbers", "chart", "samples", "selfcheck"])
+        self.assertEqual([i["key"] for i in r["items"]], ["sections", "evidence", "numbers", "chart", "samples", "selfcheck", "fresh"])
 
     def test_chart(self):
         r = C.claim_review(card(charts=[]), PROJECT)
@@ -147,7 +148,84 @@ class Review(unittest.TestCase):
     def test_a_card_with_nothing_in_it_does_not_raise(self):
         r = C.claim_review({"meta": {}}, {})
         self.assertFalse(r["pass"])
-        self.assertEqual(len(r["items"]), 6)
+        self.assertEqual(len(r["items"]), 7)
+
+
+def prun(rid, started, arm, acc, kind="eval", status="完成", data=None, code=None, seed=1):
+    r = {"id": rid, "run": {"id": rid, "status": status, "kind": kind, "started": started, "config": {"arm": arm, "seed": seed, "workers": started},
+                            "metrics": {"test": {"accuracy": acc, "n": 100}}}}
+    if data or code:
+        r["run"]["pins"] = {"data": {"test": data}, "metric_code": code}
+    return r
+
+
+class Stale(unittest.TestCase):
+    def project(self, *more, settings=("arm",)):
+        runs = [prun("r1", "01", "base", 0.79, data="d1", code="c1"), prun("r2", "02", "warm", 0.81, data="d1", code="c1")] + list(more)
+        return {"runs": runs, "project": {"display": {"settings": list(settings)} if settings else {}}}
+
+    def stale(self, *more, **kw):
+        d = self.project(*more, **kw)
+        return C.claim_stale(dict(card(), charts=[{"group": "test", "y": "accuracy"}]), d)
+
+    def test_nothing_new_nothing_stale(self):
+        self.assertEqual(self.stale(), [])
+        self.assertEqual(self.stale(prun("r0", "00", "warm", 0.5)), [])                      # an older run with the same settings
+        self.assertEqual(self.stale(prun("r3", "03", "long", 0.9)), [])                      # other settings
+        self.assertEqual(C.claim_stale({"meta": {}}, {}), [])
+
+    def test_a_newer_run_with_the_same_settings(self):
+        got = self.stale(prun("r3", "03", "warm", 0.74, seed=2), prun("r4", "04", "warm", 0.70, seed=3))
+        self.assertEqual(got, [{"why": "新运行", "run": "r4", "of": "r2",                     # the newest one, old number next to new
+                                "numbers": [{"group": "test", "metric": "accuracy", "old": 0.81, "new": 0.70}]}])
+        self.assertIn("运行「r4」和依据里的「r2」配置相同，而且更新", C.stale_text(got[0]))
+
+    def test_runs_that_do_not_count(self):
+        for other in (prun("r3", "03", "warm", 0.5, kind="smoke"), prun("r3", "03", "warm", 0.5, status="被中断"),
+                      prun("r3", "03", "warm", 0.5, status="失败"), prun("r3", "03", "warm", 0.5, kind="train")):
+            self.assertEqual(self.stale(other), [], other["run"])
+        self.assertEqual(self.stale(prun("r3", "03", "warm", 0.5), settings=None), [])          # no display.settings: cannot be told
+        self.assertIn("没写 display.settings", C.cannot_tell(card(), self.project(settings=None))[0])
+
+    def test_data_or_metric_code_changed(self):
+        got = self.stale(prun("r9", "09", "other", 0.5, data="d2", code="c1"))
+        self.assertEqual(got, [{"why": "数据版本", "dataset": "test", "run": "r1", "latest": "r9"},
+                               {"why": "数据版本", "dataset": "test", "run": "r2", "latest": "r9"}])
+        got = self.stale(prun("r9", "09", "other", 0.5, data="d1", code="c2"))
+        self.assertEqual([(s["why"], s["run"], s["latest"]) for s in got], [("指标代码", "r1", "r9"), ("指标代码", "r2", "r9")])
+        self.assertEqual(self.stale(prun("r9", "09", "other", 0.5)), [])                      # a run that recorded none says nothing
+        d = self.project()
+        d["runs"][0]["run"].pop("pins")
+        self.assertIn("没有记数据和指标代码的指纹，它们变没变查不了：r1", C.cannot_tell(card(), d)[0])
+        self.assertEqual(C.cannot_tell(card(), self.project()), [])
+
+    def test_changes_since_the_user_last_looked(self):
+        runs = [dict(prun("r1", "01", "base", 0.79), ended="2026-11-10T00:00:00Z"), dict(prun("r2", "02", "warm", 0.81), ended="2026-11-20T00:00:00Z"),
+                dict(prun("s", "03", "warm", 0.5, kind="smoke"), ended="2026-11-21T00:00:00Z")]
+        for r in runs:
+            r["run"].update(ended=r.pop("ended"), attempt="a1")
+        cards = [dict(card("old"), mtime=1000.0), dict(card("new"), mtime=4e9), dict(card("draft", status="起草"), mtime=4e9),
+                 dict(card("stale", status="确认"), mtime=1000.0, stale=[{"why": "新运行"}]), dict(card("stale-waiting"), mtime=1000.0, stale=[{"why": "新运行"}])]
+        d = {"runs": runs, "claims": cards, "answers": {"c:stale": {"answer": "确认"}}}
+        got = C.changes_since(d, "2026-11-15T00:00:00Z")
+        self.assertEqual(got, {"since": "2026-11-15T00:00:00Z", "cards_new": ["new"], "cards_stale": ["stale"], "runs_done": [("a1", 1)]})
+        never = C.changes_since(d, None)
+        self.assertEqual((never["since"], sorted(never["cards_new"]), never["runs_done"]), (None, ["new", "old", "stale", "stale-waiting"], [("a1", 2)]))
+        self.assertEqual(C.changes_since({}, "乱写"), {"since": None, "cards_new": [], "cards_stale": [], "runs_done": []})
+
+    def test_a_stale_card_fails_its_review_and_a_confirmed_one_is_reported(self):
+        stale = [{"why": "新运行", "run": "r4", "of": "r2", "numbers": []}]
+        r = C.claim_review(dict(card(), stale=stale), PROJECT)
+        self.assertEqual(failed(r), ["fresh"])
+        self.assertEqual(r["items"][-1]["key"], "fresh")
+        c = dict(card(status="确认"), stale=stale)
+        c["digest"] = C.claim_digest(c["body"], c["samples"])
+        d = {"questions": [question("warmup")], "claims": [c], "answers": {"c:warmup-helps": {"answer": "确认", "digest": c["digest"]}},
+             "claim_reviews": {}}
+        whats = [w for _, w in C.problems(d)]
+        self.assertEqual(len(whats), 1)
+        self.assertIn("过期了", whats[0])
+        self.assertIn("不要改它", whats[0])
 
 
 def question(qid, parent=None):
@@ -344,6 +422,41 @@ class Scan(unittest.TestCase):
         self.assertIn("被改过", " | ".join(c["what"] for c in d["checks"]))                        # the digest is not this card's
         treefix.add_card(self.board, "warmup-helps", status="确认")
         self.assertEqual(P.unprocessed_replies(self.scan()), [])
+
+    def add_run(self, rid, started, warm, acc, **more):
+        treefix.write(os.path.join(self.board, "runs", rid, "run.json"), json.dumps(dict(
+            {"id": rid, "kind": "eval", "attempt": "2026-11-10-warmup", "status": "完成", "started": started, "config": {"warmup": warm},
+             "metrics": {"test": {"accuracy": acc, "correct": round(acc * 100), "n": 100}}}, **more), ensure_ascii=False))
+
+    def test_a_newer_run_makes_the_card_stale_without_touching_it(self):
+        path = os.path.join(self.board, "project.json")
+        with open(path, encoding="utf-8") as f:
+            p = json.load(f)
+        p["display"]["settings"] = ["warmup"]
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(p, f, ensure_ascii=False)
+        self.assertEqual(self.scan()["claims"][0]["stale"], [])
+        card_file = os.path.join(self.board, "claims", "warmup-helps.md")
+        with open(card_file, "rb") as f:
+            before = f.read()
+        self.add_run("r3", "2026-11-20T00:00:00Z", "on", 0.77)
+        d = self.scan()
+        self.assertEqual(d["claims"][0]["stale"], [{"why": "新运行", "run": "r3", "of": "r2",
+                                                    "numbers": [{"group": "test", "metric": "accuracy", "old": 0.81, "new": 0.77}]}])
+        self.assertEqual([i["key"] for i in d["claim_reviews"]["warmup-helps"]["items"] if not i["ok"]], ["fresh"])
+        self.assertEqual(C.question_states(d["questions"], d["claims"], {"c:warmup-helps": {"answer": "确认"}},
+                                           stale={c["meta"]["id"] for c in d["claims"] if c["stale"]})["warmup"]["status"], "过期")
+        with open(card_file, "rb") as f:
+            self.assertEqual(f.read(), before)                                # the program never edits a card
+        self.assertEqual(len(d["claims"][0]["charts"][0]["cells"]), 2)        # and the card's chart still shows its own evidence
+
+    def test_a_record_edited_after_its_run_ended_is_reported(self):
+        ended = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 3600))
+        self.add_run("new-ok", "2026-11-20T00:00:00Z", "x", 0.5, boardrun=2, ended=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+        self.add_run("new-edited", "2026-11-20T00:00:00Z", "y", 0.5, boardrun=2, ended=ended)
+        self.add_run("old-edited", "2026-11-20T00:00:00Z", "z", 0.5, ended=ended)          # written before records said so: left alone
+        whats = [(c["where"], c["what"]) for c in self.scan()["checks"] if "运行结束后" in c["what"]]
+        self.assertEqual([w for w, _ in whats], ["runs/new-edited/run.json"])
 
     def test_the_fact_pack_tells_a_new_session(self):
         import boardtool as T

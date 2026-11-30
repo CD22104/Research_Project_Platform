@@ -245,6 +245,7 @@ def rc_entries():
 #                        confirming an attempt, a decision or a claim card is such a reply too
 #   document marks    -> <project>/board/marks.jsonl (append only; 看过 / 确认, sessions may read them)
 #   paper ticks       -> the same marks.jsonl, rows with "paper" instead of "file" (读过 or null)
+#   这些我看过了      -> the same marks.jsonl, rows with "seen": "home" (when the user last looked at the front page)
 #   display names     -> state/names.json here on a100 (console-only setting, not in the project)
 STATE_DIR = CFG["state_dir"]
 NAMES_FILE = os.path.join(STATE_DIR, "names.json")
@@ -371,6 +372,15 @@ def post_mark(body):
     """Mark a document as 看过 or 确认 (or clear the mark with null). The document's mtime is kept,
     so an edit after the mark shows as 有更新."""
     name, rel, mark = body.get("project"), body.get("file"), body.get("mark")
+    if "seen" in body:   # 这些我看过了 on the project's front page: from now on, changes are counted from here
+        snap, _ = project_cache.snapshot()
+        if body["seen"] != "home" or not isinstance(name, str):
+            return 400, {"error": "请求格式不对"}
+        if not (projects.valid_name(name) and name in snap):
+            return 404, {"error": "没有这个项目"}
+        row = {"seen": "home", "at": _utc_now(), "by": "console"}
+        err = append_row(name, "marks", row)
+        return (503, {"error": err}) if err else (200, {"ok": True, "row": row})
     if not (isinstance(name, str) and isinstance(rel, str) and (mark is None or mark in projects.MARKS)):
         return 400, {"error": "请求格式不对"}
     snap, _ = project_cache.snapshot()
@@ -465,7 +475,9 @@ def api_project(name):
     out["runs"] = [with_state(r, r["run"], r.get("heartbeat"), now) for r in data["runs"]]
     out["decision_states"] = projects.decision_states(data.get("decisions") or [], data.get("answers") or {})
     out["claim_states"] = projects.claims.claim_states(data.get("claims") or [], data.get("answers") or {})
-    out["question_states"] = projects.claims.question_states(data.get("questions") or [], data.get("claims") or [], data.get("answers") or {})
+    out["question_states"] = projects.claims.question_states(data.get("questions") or [], data.get("claims") or [], data.get("answers") or {},
+                                                              stale=projects.claims.stale_ids(data))
+    out["changes"] = projects.claims.changes_since(data, data.get("seen_at"))
     out["papers_elsewhere"] = projects.papers_read_elsewhere(snap, name)
     return out
 

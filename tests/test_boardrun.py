@@ -80,10 +80,63 @@ class Boardrun(unittest.TestCase):
         return boardrun.Run(kw.pop("attempt", "2026-11-22-a1"), project_dir=self.proj, **kw)
 
     # 1 -----------------------------------------------------------------
+    def test_fingerprints_of_data_and_metric_code(self):
+        root = make_project(os.path.join(self.tmp, "pins"))
+        os.makedirs(os.path.join(root, "data", "test_iid"))
+        for name, text in (("data/test_iid/a.jsonl", "1\n"), ("data/test_iid/b.jsonl", "2\n"), ("src/score.py", "x = 1\n")):
+            with open(os.path.join(root, name), "w") as f:
+                f.write(text)
+        setup_path = os.path.join(root, "board", "setup.json")
+        with open(setup_path) as f:
+            setup = json.load(f)
+        setup["datasets"][0]["path"] = "data/test_iid"
+        setup["datasets"].append({"id": "gone", "path": "data/nowhere"})
+        setup["datasets"].append({"id": "unpinned"})
+        setup["metric_code"] = ["src/score.py", "src/train.py"]
+        with open(setup_path, "w") as f:
+            json.dump(setup, f)
+        state = os.path.join(self.tmp, "pins-state")
+        pin = lambda: boardrun.fingerprints(root, state_dir=state)
+        first = pin()
+        self.assertEqual(sorted(first["data"]), ["gone", "test_iid"])           # only datasets that name a path
+        self.assertIsNone(first["data"]["gone"])                                # a path that is not there: no fingerprint, no error
+        self.assertEqual((len(first["data"]["test_iid"]), len(first["metric_code"])), (64, 64))
+        self.assertEqual(pin(), first)                                          # the same files, the same fingerprints
+        with open(os.path.join(root, "data", "test_iid", "b.jsonl"), "w") as f:
+            f.write("3\n")                                                     # a label changed
+        later = time.time() + 5   # same size, and within one tick of the clock the time could be the same too
+        os.utime(os.path.join(root, "data", "test_iid", "b.jsonl"), (later, later))
+        second = pin()
+        self.assertNotEqual(second["data"]["test_iid"], first["data"]["test_iid"])
+        self.assertEqual(second["metric_code"], first["metric_code"])
+        with open(os.path.join(root, "src", "score.py"), "w") as f:
+            f.write("x = 2\n")
+        os.utime(os.path.join(root, "src", "score.py"), (later, later))
+        self.assertNotEqual(pin()["metric_code"], first["metric_code"])
+        git(root, "add", ".")
+        git(root, "commit", "-q", "-m", "data")
+        with boardrun.Run("2026-11-22-a1", project_dir=root, heartbeat_s=0, pins_dir=state) as run:
+            pass
+        with open(os.path.join(root, "board", "runs", run.id, "run.json")) as f:
+            self.assertEqual(json.load(f)["pins"], pin())                       # the run records them when it starts
+        self.assertEqual(len(os.listdir(state)), 1)                             # remembered per project, outside it
+
+    def test_no_paths_no_pins(self):
+        root = make_project(os.path.join(self.tmp, "nopins"))
+        self.assertEqual(boardrun.fingerprints(root, state_dir=os.path.join(self.tmp, "s2")), {})
+        with boardrun.Run("2026-11-22-a1", project_dir=root, heartbeat_s=0, pins_dir=os.path.join(self.tmp, "s2")) as run:
+            pass
+        with open(os.path.join(root, "board", "runs", run.id, "run.json")) as f:
+            self.assertNotIn("pins", json.load(f))                              # records keep their shape
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "s2")))          # and nothing is remembered anywhere
+        with open(os.path.join(root, "board", "setup.json"), "w") as f:
+            f.write("{broken")
+        self.assertEqual(boardrun.fingerprints(root, state_dir=os.path.join(self.tmp, "s2")), {})   # never stops a run
+
     def test_start_writes_a_complete_record_atomically(self):
         r = self.run_(kind="train", config={"lr": 1e-4}, heartbeat_s=0)
         rec = record(r.dir)
-        self.assertEqual(set(rec), {"id", "kind", "attempt", "status", "server", "gpus", "pid", "tmux", "started",
+        self.assertEqual(set(rec), {"id", "boardrun", "kind", "attempt", "status", "server", "gpus", "pid", "tmux", "started",
                                     "ended", "commit", "task", "resumed_from", "config", "metrics", "artifacts"})
         self.assertEqual((rec["status"], rec["kind"], rec["gpus"], rec["pid"]), ("运行中", "train", [2, 3], os.getpid()))
         self.assertEqual(rec["config"], {"lr": 1e-4})

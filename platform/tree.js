@@ -135,12 +135,37 @@ function treeCard(d) {
 }
 
 // an attempt as a row: its 所以 when it has one, else what it set out to answer (labelled as what it is)
+// why a card's evidence is out of date, one line per reason; a newer run shows old numbers next to new ones
+function staleList(d, c, via = {}) {
+  const c0 = ctx(d), run = id => c0.runById.get(id) ? `<a href="${plink(d.name, 'runs', id, via)}">${esc(id)}</a>` : esc(id);
+  return `<ul class="rv stale">${(c.stale || []).map(s => s.why === '新运行'
+    ? `<li>运行 ${run(s.run)} 和依据里的 ${run(s.of)} 配置相同，而且更新。${(s.numbers || []).map(x =>
+        `<div class="small">${esc(c0.groupName(x.group))} · ${esc(c0.metricName(x.metric))}：依据里是 <b>${B.num(x.old)}</b>，新的是 <b>${B.num(x.new)}</b></div>`).join('')}</li>`
+    : s.why === '数据版本' ? `<li>数据集「${esc(c0.groupName(s.dataset))}」变了：依据的运行 ${run(s.run)} 用的版本，和最新的运行 ${run(s.latest)} 不同。</li>`
+    : `<li>算指标的代码变了：依据的运行 ${run(s.run)} 用的版本，和最新的运行 ${run(s.latest)} 不同。</li>`).join('')}</ul>`;
+}
+// 上次看过之后: what is new since the user last pressed 这些我看过了 (kept in marks.jsonl, so it is the same in every browser)
+function changesCard(d) {
+  const T = tree(d), ch = d.changes || {cards_new: [], cards_stale: [], runs_done: []}, n = d.name, c0 = ctx(d);
+  const card = id => { const c = T.cById.get(id); return c ? `<a href="${plink(n, 'tree', 'c:' + id)}">${esc(T.line(c) || id)}</a> ${cPill(T.cstate(id))}` : esc(id); };
+  const nRuns = (ch.runs_done || []).reduce((s, [, k]) => s + k, 0);
+  const parts = [
+    (ch.cards_stale || []).length ? `<div class="chg"><span class="k">过期，待复核</span><ul class="hl">${ch.cards_stale.map(id => `<li>${card(id)}</li>`).join('')}</ul></div>` : '',
+    (ch.cards_new || []).length ? `<div class="chg"><span class="k">新的结论</span><ul class="hl">${ch.cards_new.map(id => `<li>${card(id)}</li>`).join('')}</ul></div>` : '',
+    nRuns ? `<div class="chg"><span class="k">新完成的运行 ${nRuns}</span><ul class="hl">${ch.runs_done.slice(0, 8).map(([a, k]) => { const att = c0.attById.get(a);
+      return `<li>${att ? `<a href="${plink(n, 'runs', null, {att: a})}">${esc(attName(att))}</a>` : '没有关联实验'} <span class="small">${k} 次</span></li>`; }).join('')}</ul></div>` : ''].filter(Boolean);
+  const when = ch.since ? `你 ${isoAgo(ch.since, d.now)}点过「看过了」` : '还没点过「看过了」，下面是到现在为止的全部';
+  return `<div class="card" id="home-changes"><h2>上次看过之后 <span class="meta">${when}</span></h2><div class="pad">
+    ${parts.join('') || '<div class="small faint">没有新的结论、过期的结论或新完成的运行。</div>'}
+    ${parts.length ? `<div class="marks"><button class="mk" data-seen="home">这些我看过了</button></div>` : ''}</div></div>`;
+}
+
 const attRow = (d, a, via) => { const op = a.onepager || {}, k = (op['所以'] || {}).text ? '所以' : (op['想回答'] || {}).text ? '想回答' : null;
   return `<div class="xrow"><div class="m1">${B.pill(a.meta.status)} <a href="${plink(d.name, 'flow', 'a:' + attKey(a), via)}"><b>${esc(attName(a))}</b></a></div>
     ${k ? `<div class="m2"><span class="k">${k}</span>${B.inline(op[k].text)}</div>` : ''}</div>`; };
 const cardRow = (d, c) => { const T = tree(d), rv = T.review(c.meta.id), st = T.cstate(c.meta.id);
   return `<div class="xrow"><div class="m1">${cPill(st)} <a href="${plink(d.name, 'tree', 'c:' + c.meta.id)}"><b>${esc(T.line(c) || c.meta.id)}</b></a>
-    ${st === '被取代' || st === '确认' ? '' : reviewPill(rv)}<span class="small">依据 ${listOf(c.meta.evidence).length} 次运行 · 样本 ${(c.samples || []).length} 条</span></div></div>`; };
+    ${st === '确认' && (c.stale || []).length ? '<span class="pill t-part">过期，待复核</span>' : st === '被取代' || st === '确认' ? '' : reviewPill(rv)}<span class="small">依据 ${listOf(c.meta.evidence).length} 次运行 · 样本 ${(c.samples || []).length} 条</span></div></div>`; };
 
 function questionDetail(d, q) {
   const T = tree(d), st = T.state(q.meta.id), card = T.cById.get(st.claim), cards = T.cardsOf(q.meta.id), kids = T.kids(q.meta.id).filter(k => k !== q && !T.roots.includes(k));
@@ -242,7 +267,9 @@ function claimDetail(d, c) {
   const confirm = c.meta.status === '待确认' ? `<div class="sec"><h3>等你确认 <span class="faint">${rv.pass ? '检查通过' : '检查没过：只能「照样确认」，并写下原话'}</span></h3>${past ? `<div class="ctx">你 ${isoAgo(past.at, d.now)}对改之前的版本提过意见：${esc(past.text || '')}。卡已经改过，请重新看。</div>` : ''}${cardReply(n, id, rv.pass, answer, d.now)}</div>`
     : said ? `<div class="sec">${said}</div>` : '';
   const checks = `<div class="sec"><h3>检查 <span class="faint">程序每次读取时现查，不存档</span></h3><ul class="rv">${rv.items.map(i =>
-    `<li class="${i.ok ? 'ok' : 'bad'}"><span class="sym">${i.ok ? '✔' : '✗'}</span> ${esc(i.label)}${i.ok ? '' : `<div class="small">${esc(i.note)}</div>`}</li>`).join('')}</ul></div>`;
+    `<li class="${i.ok ? 'ok' : 'bad'}"><span class="sym">${i.ok ? '✔' : '✗'}</span> ${esc(i.label)}${i.ok ? '' : `<div class="small">${esc(i.note)}</div>`}</li>`).join('')}</ul>
+    ${(c.cannot_tell || []).map(t => `<div class="small">查不了的：${esc(t)}</div>`).join('')}</div>`;
+  const outdated = (c.stale || []).length ? `<div class="sec staleb"><h3>${st === '确认' ? '过期，待复核' : '依据过期了'} <span class="faint">程序不改这张卡；核对后由会话新写一张取代它</span></h3>${staleList(d, c, via)}</div>` : '';
   const runs = T.runsOf(c), atts = T.attemptsOfCard(c);
   const evidence = `<div class="sec"><h3>依据 <span class="faint">${atts.length} 个实验 · ${runs.length} 次运行</span></h3>
     ${atts.map(a => attRow(d, a, via) + `<div class="evruns small">${runs.filter(r => !r.missing && ctx(d).attemptOf(r) === a).map(r =>
@@ -253,10 +280,10 @@ function claimDetail(d, c) {
   const samples = `<div class="sec"><h3>样本原文 <span class="faint">${(c.samples || []).length} 条 · 从运行记录原样抄来，程序逐条核对</span></h3>
     ${(c.samples || []).map(s => sampleBlock(d, c, s)).join('') || '<div class="none">还没有样本（claims/&lt;id&gt;.samples.jsonl：支持、反例、拿不准各至少一条）。</div>'}</div>`;
   return `<div class="detail">${treeCrumbs(d, {q})}
-    <h2>${esc(T.line(c) || id)} ${cPill(st)} ${st === '被取代' ? '' : reviewPill(rv)}</h2>
+    <h2>${esc(T.line(c) || id)} ${cPill(st)} ${st === '确认' && (c.stale || []).length ? '<span class="pill t-part">过期，待复核</span>' : st === '被取代' ? '' : reviewPill(rv)}</h2>
     <div class="dmeta"><span>结论卡</span><span>${esc(c.file)}</span>${by.length ? `<span>已被 ${by.map(x => `<a href="${plink(n, 'tree', 'c:' + x.meta.id)}">${esc(T.line(x) || x.meta.id)}</a>`).join('、')} 取代</span>` : ''}
       ${olds.length ? `<span>取代了 ${olds.map(x => `<a href="${plink(n, 'tree', 'c:' + x.meta.id)}">${esc(T.line(x) || x.meta.id)}</a>`).join('、')}</span>` : ''}</div>
-    ${confirm}${box('依据的比较', '依据的比较')}${box('差多大、有多不确定、和预期对比', '差多大')}
+    ${outdated}${confirm}${box('依据的比较', '依据的比较')}${box('差多大、有多不确定、和预期对比', '差多大')}
     <div class="sec"><h3>总体图 <span class="faint">从依据的运行实时画 · 点图上的柱或点看对应的运行</span></h3>
       ${(c.charts || []).map(ch => chartBlock(d, ch, via)).join('') || '<div class="none">还没有图表说明。</div>'}
       ${noCharts(sec['总体图']) ? `<div class="md">${mdr(noCharts(sec['总体图']))}</div>` : ''}</div>

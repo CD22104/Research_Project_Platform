@@ -4,6 +4,7 @@ Read-only. Understands record format v0 (see a project's board/FORMAT.md) and is
 deliberately lenient: missing fields, extra fields and missing files must never
 raise; callers get empty values instead.
 """
+import calendar
 import csv
 import html.parser
 import io
@@ -457,6 +458,21 @@ def read_marks(path, limit=20000):
     return out
 
 
+def read_seen(path, limit=20000):
+    """marks.jsonl -> when the user last pressed 这些我看过了 on the project's front page (an ISO time), or None."""
+    at = None
+    for i, line in enumerate(_complete_lines(path)):
+        if i >= limit:
+            break
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and row.get("seen") == "home" and isinstance(row.get("at"), str):
+            at = row["at"]
+    return at
+
+
 def read_todos(path, limit=2000):
     """todos.jsonl -> {"items": [...], "bad": n}. Rows are appended; the last row of an id wins,
     so a session marks an item done by appending it again with "done" set."""
@@ -656,7 +672,7 @@ def scan_project(board, memo=None, new_memo=None):
         except MISSING:
             continue
         run = {"dir": d, "id": rid, "run": {}, "series": None, "samples_head": [], "images": [], "mtime": None,
-               "heartbeat": None}
+               "heartbeat": None, "record_mtime": None}
         times = []
         st = b.stat(d + "/heartbeat")
         if st:  # touched every minute by boardrun while the run is alive; not counted as an update
@@ -664,6 +680,7 @@ def scan_project(board, memo=None, new_memo=None):
         st = b.stat(d + "/run.json")
         if st:
             times.append(st.st_mtime)
+            run["record_mtime"] = st.st_mtime
             run["run"] = b.json_object(d + "/run.json", st)
         st = b.stat(d + "/metrics.jsonl")
         if st:
@@ -755,9 +772,10 @@ def scan_project(board, memo=None, new_memo=None):
     if st:
         bump("todos", st.st_mtime)
         answers = b.cached("answers.jsonl", st, read_answers, {}) or {}
-    marks, paper_marks = {}, {}
+    marks, paper_marks, seen_at = {}, {}, None
     st = b.stat("marks.jsonl")
     if st:
+        seen_at = b.cached("marks.jsonl", st, read_seen, None, tag="#seen")
         marks = b.cached("marks.jsonl", st, read_marks, {}) or {}
         paper_marks = b.cached("marks.jsonl", st, read_paper_marks, {}, tag="#papers") or {}
     papers = {"items": [], "bad": 0}
@@ -794,7 +812,7 @@ def scan_project(board, memo=None, new_memo=None):
 
     out = {"project": project, "plan": plan, "runs": runs, "example": example, "setup": setup, "flow": flow,
            "todos": todos["items"], "answers": answers, "marks": marks, "docs": docs, "figures": figures,
-           "papers": papers["items"], "paper_marks": paper_marks, "data_samples": data_samples, "data_samples_skipped": skipped,
+           "papers": papers["items"], "paper_marks": paper_marks, "seen_at": seen_at, "data_samples": data_samples, "data_samples_skipped": skipped,
            "updated": updated, "errors": b.errors}
     out.update(records)
     # charts: a claim card draws from its evidence runs, an attempt from its own runs; an attempt nobody
@@ -815,6 +833,7 @@ def scan_project(board, memo=None, new_memo=None):
     for c in records["claims"]:
         if isinstance(c["meta"].get("id"), str):
             try:
+                c["stale"], c["cannot_tell"] = claims.claim_stale(c, out), claims.cannot_tell(c, out)
                 out["claim_reviews"][c["meta"]["id"]] = claims.claim_review(c, out)
             except Exception as e:  # a review must never break the scan
                 b.errors.append({"file": c["file"], "error": _err(e)})
@@ -935,6 +954,15 @@ def check_project(d, limit=200):
         at = r["run"].get("attempt")
         if at and at not in att_ids:
             add(r["dir"] + "/run.json", "attempt「%s」不存在" % at)
+        # a run record is not edited once the run has ended (runs whose recorder says so; closing a dead run is its end)
+        ended = r["run"].get("ended")
+        if _is_num(r["run"].get("boardrun")) and r["run"]["boardrun"] >= 2 and isinstance(ended, str) and r.get("record_mtime"):
+            try:
+                t = calendar.timegm(time.strptime(ended, "%Y-%m-%dT%H:%M:%SZ"))
+            except ValueError:
+                t = None
+            if t is not None and r["record_mtime"] - t > FROZEN_SLACK:
+                add(r["dir"] + "/run.json", "运行结束后记录又被改过：运行记录不改，结论都钉在它上面。要重算指标就另跑一次（新的运行编号），原来的改回去")
     steps = d.get("method") or []
     step_ids = _ids(steps)
     setup_methods = {x.get("id") for x in _list((d.get("setup") or {}).get("methods")) if isinstance(x, dict)}
@@ -1196,7 +1224,7 @@ def scan_root(root, prev=None, memo=None, new_memo=None, log=None):
 def empty_project(name):
     return {"name": name, "project": {}, "plan": None, "versions": [], "tracks": [], "attempts": [], "method": [],
             "tasks": [], "decisions": [], "questions": [], "claims": [], "claim_reviews": {}, "runs": [], "example": {"walkthrough": None, "probe_head": []}, "setup": None, "flow": None,
-            "todos": [], "answers": {}, "marks": {}, "docs": [], "figures": [], "papers": [], "paper_marks": {},
+            "todos": [], "answers": {}, "marks": {}, "seen_at": None, "docs": [], "figures": [], "papers": [], "paper_marks": {},
             "data_samples": {}, "data_samples_skipped": [], "checks": [], "updated": {}, "errors": [], "scanned_at": None}
 
 
@@ -1284,6 +1312,7 @@ def work_summary(data):
             "latest_onepager": latest, "unprocessed": unprocessed_replies(data)}
 
 
+FROZEN_SLACK = 600      # seconds after a run's end within which its record may still be written (the final write, a slow disk)
 HEARTBEAT_STALE = 300   # seconds without a heartbeat before a run counts as possibly dead
 RUN_STATES = ("运行中", "状态未知", "已结束", "已中断")
 
@@ -1352,7 +1381,10 @@ def summary(data):
               "failed": [i["label"] for i in (reviews.get(c["meta"]["id"]) or {}).get("items") or [] if not i["ok"]],
               "answer": claims.live_answer(c, answers)}
              for c in data.get("claims") or [] if isinstance(c["meta"].get("id"), str) and c["meta"].get("status") == "待确认"]
-    return {"name": data.get("name"), "title": p.get("title") or data.get("name"), "claims_pending": cards,
+    states = claims.claim_states(data.get("claims") or [], answers)
+    outdated = [{"id": c["meta"]["id"], "line": claims.one_line(c), "why": [claims.stale_text(s) for s in c["stale"][:3]]}
+                for c in data.get("claims") or [] if c.get("stale") and states.get(c["meta"].get("id")) == "确认"]
+    return {"name": data.get("name"), "title": p.get("title") or data.get("name"), "claims_pending": cards, "claims_stale": outdated,
             "status": p.get("status"), "conclusion": p.get("conclusion"),
             "current_version": p.get("current_version"), "updated": p.get("updated"),
             "mtime": max(times) if times else None, "active_runs": active,
@@ -1455,7 +1487,7 @@ class ProjectCache:
         """Re-read one of the console's files now (after the console appended to it), so the change shows at once."""
         path = self.console_path(name, which)
         fresh = {"answers": read_answers(path)} if which == "answers" else \
-            {"marks": read_marks(path), "paper_marks": read_paper_marks(path)}  # one file, two readings
+            {"marks": read_marks(path), "paper_marks": read_paper_marks(path), "seen_at": read_seen(path)}  # one file, three readings
         with self._lock:
             if name == SHARED and which == "answers":
                 self._answers, self._answers_sig = fresh["answers"], None

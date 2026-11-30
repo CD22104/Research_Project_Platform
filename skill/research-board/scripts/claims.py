@@ -24,7 +24,8 @@ SAMPLE_KEYS = ("run", "id", "role", "why", "record")
 # what each review item checks, as the console shows it
 REVIEW_LABEL = {"sections": "结论、比较、差多大都写了", "evidence": "依据的运行都在、都跑完了",
                 "numbers": "数字都引用运行记录", "chart": "总体图：有图、有对照组、有误差范围", "samples": "样本原文（至少 3 条，含反例）",
-                "selfcheck": "自查：和预期的对照、别的解释、局限"}
+                "selfcheck": "自查：和预期的对照、别的解释、局限", "fresh": "依据没有过期"}
+STALE_NUMBERS = 6                           # numbers compared, old against new, per newer run
 
 _RUN_REF = re.compile(r"\{\{run:([^}\s]+)\}\}")
 _ANY_REF = re.compile(r"\{\{[^}]*\}\}")
@@ -157,6 +158,98 @@ def known_names(setup):
     return out
 
 
+def _started(r):
+    return str((r.get("run") or {}).get("started") or "")
+
+
+def _metric_groups(r):
+    m = (r.get("run") or {}).get("metrics")
+    return {g: v for g, v in (m.items() if isinstance(m, dict) else []) if isinstance(v, dict)}
+
+
+def claim_stale(claim, d):
+    """Why what a card rests on is out of date: [{"why", …}], empty when nothing says so. The card is never
+    changed: the user sees the reasons, with old numbers next to new ones, and decides.
+
+    新运行    a finished run that is not in the evidence has the same settings as an evidence run (the keys of
+              project.json display.settings; the same kind, a test set in common) and started after it:
+              {"why", "run": the newer run, "of": the evidence run, "numbers": [{"group", "metric", "old", "new"}]}
+    数据版本  the newest run that recorded a fingerprint of a dataset recorded a different one than an
+              evidence run did: {"why", "dataset", "run": the evidence run, "latest": that newest run}
+    指标代码  the same for the fingerprint of the metric code: {"why", "run", "latest"}
+    Without display.settings the first cannot be told; without fingerprints (runs started before boardrun
+    recorded them, or setup.json names no paths) the other two cannot: see cannot_tell().
+    """
+    runs = _run_table(d)
+    evidence = [e for e in _list((claim.get("meta") or {}).get("evidence")) if isinstance(e, str) and e in runs]
+    usable = sorted((r for r in d.get("runs") or [] if charts.usable(r)), key=lambda r: (_started(r), charts.run_id(r)))
+    out = []
+    disp = ((d.get("project") or {}).get("display") or {}) if isinstance((d.get("project") or {}).get("display"), dict) else {}
+    keys = [k for k in disp.get("settings") or [] if isinstance(k, str)] if isinstance(disp.get("settings"), list) else []
+    cited = {}
+    for rid, group, metric in run_refs(claim.get("body") or ""):
+        cited.setdefault(rid, []).append((group, metric))
+    drawn = [(ch.get("group"), ch.get("y")) for ch in _list(claim.get("charts")) if ch.get("y")]
+    sig = lambda r: tuple(charts.text_of(charts.flat((r.get("run") or {}).get("config")).get(k)) for k in keys)
+    for e in evidence:
+        E = runs[e]
+        if not keys:
+            break
+        newer = [r for r in usable if charts.run_id(r) not in evidence and (r.get("run") or {}).get("kind") == (E.get("run") or {}).get("kind")
+                 and sig(r) == sig(E) and _started(r) > _started(E) and set(_metric_groups(r)) & set(_metric_groups(E))]
+        if not newer:
+            continue
+        R, old, new = newer[-1], _metric_groups(E), _metric_groups(newer[-1])
+        want = [gm for gm in dict.fromkeys(cited.get(e, []) + drawn) if gm[0] in old and gm[0] in new]
+        if not want:
+            want = [(g, m) for g in old if g in new for m in old[g] if m not in ("n", "of")]
+        numbers = [{"group": g, "metric": m, "old": old[g].get(m), "new": new[g].get(m)} for g, m in want[:STALE_NUMBERS]
+                   if isinstance(old[g].get(m), (int, float)) and isinstance(new[g].get(m), (int, float))]
+        out.append({"why": "新运行", "run": charts.run_id(R), "of": e, "numbers": numbers})
+
+    def pins(r):
+        p = (r.get("run") or {}).get("pins")
+        return p if isinstance(p, dict) else {}
+
+    latest_data, latest_code = {}, None
+    for r in usable:   # oldest first, so the newest that recorded one wins
+        for g, sha in (pins(r).get("data") or {}).items() if isinstance(pins(r).get("data"), dict) else []:
+            if isinstance(sha, str):
+                latest_data[g] = (charts.run_id(r), sha)
+        if isinstance(pins(r).get("metric_code"), str):
+            latest_code = (charts.run_id(r), pins(r)["metric_code"])
+    for e in evidence:
+        mine = pins(runs[e])
+        for g in _metric_groups(runs[e]):
+            sha = (mine.get("data") or {}).get(g) if isinstance(mine.get("data"), dict) else None
+            if isinstance(sha, str) and g in latest_data and latest_data[g][1] != sha:
+                out.append({"why": "数据版本", "dataset": g, "run": e, "latest": latest_data[g][0]})
+        if isinstance(mine.get("metric_code"), str) and latest_code and latest_code[1] != mine["metric_code"]:
+            out.append({"why": "指标代码", "run": e, "latest": latest_code[0]})
+    return out
+
+
+def cannot_tell(claim, d):
+    """What staleness cannot be checked for a card, as text for its page: [text]."""
+    runs, out = _run_table(d), []
+    disp = (d.get("project") or {}).get("display")
+    if not (isinstance(disp, dict) and isinstance(disp.get("settings"), list) and disp["settings"]):
+        out.append("项目没写 display.settings，判断不了有没有同配置的新运行")
+    blind = [e for e in _list((claim.get("meta") or {}).get("evidence")) if isinstance(e, str) and e in runs
+             and not isinstance((runs[e].get("run") or {}).get("pins"), dict)]
+    if blind:
+        out.append("这些运行没有记数据和指标代码的指纹，它们变没变查不了：%s" % "、".join(blind))
+    return out
+
+
+def stale_text(s):
+    if s.get("why") == "新运行":
+        return "运行「%s」和依据里的「%s」配置相同，而且更新" % (s.get("run"), s.get("of"))
+    if s.get("why") == "数据版本":
+        return "数据集「%s」变了：依据的运行「%s」用的版本和最新的运行「%s」不同" % (s.get("dataset"), s.get("run"), s.get("latest"))
+    return "算指标的代码变了：依据的运行「%s」用的版本和最新的运行「%s」不同" % (s.get("run"), s.get("latest"))
+
+
 def claim_review(claim, d):
     """The checklist a claim card has to pass before the user confirms it.
 
@@ -239,6 +332,8 @@ def claim_review(claim, d):
     if _text(secs.get("差多大")) and "预期" not in secs["差多大"]:
         bad.append("「差多大」里没有和预期对照（预期是什么、结果落在哪）")
     item("selfcheck", bad)
+
+    item("fresh", [stale_text(s) for s in _list(claim.get("stale"))])
     return {"pass": all(i["ok"] for i in items), "items": items}
 
 
@@ -328,6 +423,36 @@ def question_states(questions, claims, answers, stale=()):
     return out
 
 
+def stale_ids(d):
+    """Cards whose evidence is out of date."""
+    return {c["meta"]["id"] for c in d.get("claims") or [] if c.get("stale") and isinstance(c["meta"].get("id"), str)}
+
+
+def changes_since(d, since):
+    """What happened in a project since the user last said they had looked (an ISO time, or None for never):
+    {"since", "cards_new": [id], "cards_stale": [id], "runs_done": [[attempt id or None, n]]}.
+    cards_new   cards that are past drafting and whose file changed after `since`
+    cards_stale confirmed cards that are out of date now (listed until a new card replaces them)
+    runs_done   finished runs (smoke tests aside) that ended after `since`, counted per attempt
+    """
+    states = claim_states(d.get("claims") or [], d.get("answers") or {})
+    try:
+        t = None if since is None else __import__("calendar").timegm(__import__("time").strptime(since, "%Y-%m-%dT%H:%M:%SZ"))
+    except (TypeError, ValueError):
+        t = None
+    new = [c["meta"]["id"] for c in d.get("claims") or [] if states.get(c["meta"].get("id")) in ("待确认", "有异议", "确认")
+           and (t is None or (c.get("mtime") or 0) >= t + 1)]   # the mark's time is in whole seconds: what changed within that second was on the page
+    stale = [i for i in sorted(stale_ids(d)) if states.get(i) == "确认"]
+    done = {}
+    for r in d.get("runs") or []:
+        ended = (r.get("run") or {}).get("ended")
+        if charts.usable(r) and isinstance(ended, str) and (since is None or t is None or ended > since):
+            a = (r.get("run") or {}).get("attempt")
+            done[a] = done.get(a, 0) + 1
+    return {"since": since if t is not None else None, "cards_new": new, "cards_stale": stale,
+            "runs_done": sorted(done.items(), key=lambda kv: -kv[1])}
+
+
 def problems(d):
     """What a session writing questions/ and claims/ can fix: [(where, what)]. Quiet for a project that has neither."""
     out = []
@@ -386,6 +511,9 @@ def problems(d):
             out.append((f, "标了「确认」，但控制台没有用户对它的确认记录：结论由用户在控制台确认，先改回「待确认」"))
         if confirmed and a.get("digest") and c.get("digest") and a["digest"] != c["digest"]:
             out.append((f, "用户确认之后，正文或样本被改过：确认过的结论不改，要改就新写一张结论卡，用 replaces 取代它"))
+        if confirmed and c.get("stale"):
+            out.append((f, "这条确认过的结论过期了（%s）：不要改它，核对后新写一张结论卡，用 replaces 取代它；结论没变也写一张，依据换成新的运行"
+                        % "；".join(stale_text(s) for s in c["stale"][:3])))
         if m.get("status") == "待确认":
             for it in (reviews.get(i) or {}).get("items") or []:
                 if not it["ok"]:

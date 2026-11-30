@@ -166,3 +166,8 @@
 - 文档：`references/board-format.md`「图里必须有对照组和误差范围」「误差范围不用写，程序算」
 - 代码：`scripts/charts.py` 的 `chart_data`、`rule_problems`
 - 测试：`tests/test_charts.py` 的 `test_no_range_and_no_control_group_are_said`、`test_runs_in_a_cell_give_their_mean_and_range`；`tests/test_claims.py` 的 `test_chart`
+
+### R33 运行结束后记录不改；结论过期只标出来，程序不改卡
+- 文档：`references/board-format.md`「运行结束后记录不改。」「程序不改卡」
+- 代码：`scripts/claims.py` 的 `claim_stale`；`scripts/projects.py` 的 `check_project`；`scripts/boardrun/boardrun/__init__.py` 的 `fingerprints`
+- 测试：`tests/test_claims.py` 的 `test_a_newer_run_makes_the_card_stale_without_touching_it`、`test_a_record_edited_after_its_run_ended_is_reported`、`test_data_or_metric_code_changed`；`tests/test_boardrun.py` 的 `test_fingerprints_of_data_and_metric_code`

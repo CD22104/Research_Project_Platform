@@ -526,3 +526,16 @@ class Cards(ServerCase):
         self.assertEqual([r["id"] for r in got["rows"]], ["s3"])
         for bad in ("/api/samples/tree/r9", "/api/samples/nope/r2", "/api/samples/tree/..", "/api/samples/tree/r2?offset=x"):
             self.assertEqual(self.get(bad)[0], 404, bad)
+
+    def test_6_looked_at_marks_where_changes_are_counted_from(self):
+        d = self.get_json("/api/project/tree")
+        self.assertEqual((d["seen_at"], d["changes"]["since"]), (None, None))
+        self.assertEqual(sorted(d["changes"]["cards_new"]), ["thin", "warmup-helps"])       # never looked: everything past drafting
+        status, body = self.post("/api/mark", {"project": "tree", "seen": "home"})
+        self.assertEqual(status, 200, body)
+        d = self.get_json("/api/project/tree")
+        self.assertEqual(d["seen_at"], json.loads(body)["row"]["at"])
+        self.assertEqual((d["changes"]["cards_new"], d["changes"]["runs_done"], d["changes"]["since"]), ([], [], d["seen_at"]))
+        self.assertEqual(d["marks"], {})                                                    # not a document mark
+        self.assertEqual(self.post("/api/mark", {"project": "tree", "seen": "all"})[0], 400)
+        self.assertEqual(self.post("/api/mark", {"project": "nope", "seen": "home"})[0], 404)

@@ -470,6 +470,10 @@ def brief(project_dir, max_chars=6000, now=None, session_id=None):
         failing = [c["meta"]["id"] for c in cards if not ((d.get("claim_reviews") or {}).get(c["meta"]["id"]) or {}).get("pass")]
         waiting.append("- 结论卡等用户确认：" + "、".join(c["meta"]["id"] for c in cards)
                        + ("（检查没过，先改好：%s）" % "、".join(failing) if failing else ""))
+    cstates = P.claims.claim_states(d.get("claims") or [], d.get("answers") or {})
+    outdated = [c["meta"]["id"] for c in d.get("claims") or [] if c.get("stale") and cstates.get(c["meta"].get("id")) == "确认"]
+    if outdated:
+        waiting.append("- 确认过的结论卡过期了（%s）：不要改旧卡；核对新旧数字后新写一张卡取代它，再请用户确认。" % "、".join(outdated))
     todos = [t for t in d.get("todos") or [] if not t.get("done")]
     if todos:
         waiting.append("- 未完成的待办 %d 条：%s" % (len(todos), "；".join("%s（%s）" % (t["id"], str(t.get("text"))[:40]) for t in todos[:8])

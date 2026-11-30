@@ -143,6 +143,6 @@ function tabHome(d) {
   const waiting = `<div class="card"><h2>等你 <span class="meta">${wait.length} 条 · 卡着的在前，然后是要确认的结论、要做的决定</span></h2>${wait.length ? `<ul class="tlist">${wait.join('')}</ul>` : '<div class="empty">没有等你的事。</div>'}</div>`;
   const grid = `<div class="homegrid"><div>${waiting}</div><div>${going}</div></div>`;
   // with a question tree, the tree is what is read first; the map by track folds away below
-  if (hasTree(d)) return briefCard(d) + treeCard(d) + grid + `<details class="foldmap" id="home-map"><summary>按支线看全部实验</summary>${mapCard(d)}</details>`;
+  if (hasTree(d)) return briefCard(d) + changesCard(d) + treeCard(d) + grid + `<details class="foldmap" id="home-map"><summary>按支线看全部实验</summary>${mapCard(d)}</details>`;
   return briefCard(d) + mapCard(d) + grid;
 }

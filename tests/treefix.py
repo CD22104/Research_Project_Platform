@@ -69,6 +69,7 @@ def make_tree(root, name="tree"):
     for rid, (warm, acc) in RUNS.items():
         write(os.path.join(board, "runs", rid, "run.json"), json.dumps(
             {"id": rid, "kind": "eval", "attempt": "2026-11-10-warmup", "status": "完成", "config": {"warmup": warm},
+             "started": "2026-11-10T00:00:00Z", "ended": "2026-11-10T01:00:00Z",
              "metrics": {"test": {"accuracy": acc, "correct": round(acc * 100), "n": 100}}}, ensure_ascii=False))
         write(os.path.join(board, "runs", rid, "samples.jsonl"), "".join(json.dumps(r) + "\n" for r in SAMPLE_ROWS[rid]))
     write(os.path.join(board, "questions", "stable.md"), "---\nid: stable\ntitle: 训练开头为什么不稳？\n---\n")

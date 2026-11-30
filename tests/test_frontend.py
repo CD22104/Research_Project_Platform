@@ -837,6 +837,9 @@ const wait = ms => new Promise(r => setTimeout(r, ms));
   location.hash = '#/p/tree/home'; await wait(500);
   out.warmup_row = document.querySelector('#main .qrow[data-q="warmup"] .pill').textContent;
   out.waiting = [...document.querySelectorAll('#main .tlist .ans b')].map(x => x.textContent);
+  out.changes_before = document.querySelector('#home-changes').textContent.includes('新的结论');
+  document.querySelector('#home-changes [data-seen]').click(); await wait(900);
+  out.changes_after = document.querySelector('#home-changes').textContent.replace(/\\s+/g, ' ').trim();
   const pre = document.createElement('pre'); pre.id = 'clicks'; pre.textContent = JSON.stringify(out); document.body.appendChild(pre);
 })();
 <\\/script></body>"""
@@ -881,6 +884,15 @@ class Tree(unittest.TestCase):
         self.assertIn("检查没过：样本原文（至少 3 条，含反例）", t)
         self.assertIn('data-id="c:warmup-helps"', h)
 
+    def test_what_changed_since_the_user_last_looked(self):
+        h, t = self.m("home"), self.text("home")
+        self.assertLess(h.index('id="home-changes"'), h.index("问题树 <span"))
+        self.assertIn("还没点过「看过了」", t)
+        self.assertIn("新的结论", t)
+        self.assertIn("新完成的运行 2", t)
+        self.assertIn('<button class="mk" data-seen="home">这些我看过了</button>', h)
+        self.assertNotIn("home-changes", self.m("old_home"))
+
     def test_a_project_without_questions_looks_as_before(self):
         h = self.m("old_home")
         for part in ("问题树", "按支线看全部实验", "foldmap", 'href="#/p/demo/tree"'):
@@ -913,7 +925,7 @@ class Tree(unittest.TestCase):
         self.assertIn('href="#/p/tree/flow/a%3A2026-11-10-warmup?q=warmup&amp;c=warmup-helps"', c)
         self.assertIn('href="#/p/tree/runs/r2?q=warmup&amp;c=warmup-helps"', c)
         self.assertEqual(re.findall(r'<button class="opt[^"]*" data-opt="([^"]+)"', c), ["确认", "有意见"])
-        self.assertEqual(c.count('<li class="ok">'), 6)
+        self.assertEqual(c.count('<li class="ok">'), 7)
         self.assertIn('<span class="k">想回答</span>预热有没有用？', c)            # the attempt has no 所以 yet: not passed off as one
         self.assertIn("别的解释", t)
         self.assertIn("找不到「c:ghost」", self.m("ghost"))
@@ -1012,6 +1024,9 @@ class Tree(unittest.TestCase):
         self.assertEqual(out["ok_options"], ["确认", "有意见"])
         self.assertEqual((out["length_row"], out["warmup_row"]), ("已回答", "已回答"))   # counted at once
         self.assertEqual(sorted(out["waiting"]), ["照样确认", "确认"])
+        self.assertTrue(out["changes_before"])
+        self.assertIn("没有新的结论、过期的结论或新完成的运行。", out["changes_after"])     # pressed: counted from now on
+        self.assertIn("点过「看过了」", out["changes_after"])
         self.assertEqual([(r["id"], r["answer"], r.get("override"), r.get("failed")) for r in rows[1:]],
                          [("c:thin", "确认", True, ["samples"]), ("c:warmup-helps", "确认", None, None)])
         self.assertTrue(all(len(r["digest"]) == 64 for r in rows))
