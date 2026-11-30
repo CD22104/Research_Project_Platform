@@ -5,6 +5,24 @@
 
 **新需求：问题树、结论卡、图表、节点复核**。原文在 `~/desk/requests/2026-11-30-question-tree-claims-charts.md`，先读它。这是核心代码：先给用户接口方案（有真正的取舍处给 2–3 种做法）、要替用户定的设计决定、函数签名和关键测试，用户确认后再实现，可以分批上线。旧项目没有问题树时要照常显示。全局规则那一句「总体图表和具体数据都要呈现」由研究服务台起草。
 
+### 问题树和结论卡：进度（2026-12-01）
+用户 2026-11-30 确认了方案：五处取舍都按推荐（①自定小 JSON 图表格式，用现有 SVG 画；②误差范围程序算：同格多运行取均值和最小–最大，单运行有分子分母算二项区间；③boardrun 启动时自动记数据和指标代码的指纹；④样本原样抄进 `claims/<id>.samples.jsonl`；⑤首页「这些我看过了」按钮写进 marks.jsonl），28 条设计决定、签名和测试都同意。12-01 说「今晚尽量完成开发」。
+
+**第一批做完**（提交 62d488a…f1dcb91，测试 267 个全过，控制台已重启；skill 3fcfdb51…，**还没分发**）：
+- `skill/.../scripts/claims.py`（新，纯函数）：`bare_numbers`、`check_sample`、`claim_review`（五项：sections / evidence / numbers / samples / selfcheck）、`claim_states`、`question_states`、`live_answer`、`problems`、`claim_digest`。
+- `projects.py`：读 `questions/`、`claims/` 和 `<id>.samples.jsonl`；每张卡带 `samples`（各有 `check`）、`digest`；`claim_reviews` 每次扫描现算；`read_answers` 多留 `digest` / `override` / `failed`；summary 有 `claims_pending`。
+- `server.py`：`post_answer` 认 `c:<结论 id>`（确认 / 有意见），`card_gate` 把关（没过检查要 `override` 加原话，409 带 `failed`）；`api_project` 给 `claim_states`、`question_states`。
+- `platform/tree.js`（新）：问题树、子问题页、结论卡页、路径；有问题树的项目多一个「问题」页签，首页先是树，地图折叠在下面；尝试和运行页顶上有路径（按 `?q=`、`?c=` 记来路）。
+- 文档：board-format.md「问题树和结论卡」一节、answers 的 `c:`、处理回复第 6 步；brief-and-map.md 的阅读标准；rules.md R29–R31；使用说明；事实包列问题树和等确认的卡。
+- 和方案不同或细化的地方（已告诉用户）：
+  - 「有意见」只对当时那一版的卡算数：回复里也记 `digest`，卡一改，这条意见失效，卡重新等确认。
+  - 「具体数据」第一批先列正文里 `{{run:…}}` 引用到的数；第二批换成图表的同一份数据。
+  - 裸数字的豁免：反引号里的、紧挨字母的（v1.5）、`95% 区间`、setup.json 里模型 / 数据集 / 方法的名字。
+  - 结论卡的 `evidence` 只写运行编号，依据的实验由运行带出来。
+- 测试夹具：有问题树的项目不放进 fixtures，由 `tests/treefix.py` 的 `make_tree` 在测试副本里现建。`test_server.py` 拆出了 `ServerCase`（可带 `prepare`）。
+- 顺手修了：`test_tasks.TaskBegin.test_8_command_line` 会数到本机真实的任务会话（那晚正好 4 个，撞上默认上限），配置里加了够不着的上限。
+- 页签又多了一个，1300 px 宽也出现横向滚动条。
+
 上一个会话读完需求后记下的要点，新会话不用再摸一遍：
 - **能直接用的现成东西**：
   - 正文引用数字已经有 `{{run:<运行>/<分组>/<指标>}}`（board-format.md「不要手抄指标表」那段），控制台会显示运行里的值并链接过去。「结论里的数字必须引用运行并且一致」可以这样查：正文里不在引用里的裸数字报出来；用引用的数，天然和运行一致。
