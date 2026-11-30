@@ -805,6 +805,10 @@ def make_tree(root):
     nasty = {"run": "r2", "id": "s9", "role": "支持", "why": "<b>why</b>",
              "record": {"id": "s9", "output": "<img src=x onerror=alert(1)> {{a:2026-11-10-warmup}}"}}
     treefix.add_card(board, "thin", question="length", samples=[nasty])
+    treefix.write(os.path.join(board, "attempts", "2026-11-11-core.md"),
+                  "---\nid: 2026-11-11-core\ntitle: 核心的那次\ntrack: t1\ndate: 2026-11-11\nstatus: 待确认\nproposed: 成功\ncore: true\n---\n"
+                  "## 一页纸\n- 想回答：有用吗？\n- 怎么做：跑一次。\n- 预期：有用。\n- 结果：准确率高了 2%。\n- 所以：有用。\n\n"
+                  "## 方案清单\n- 指标：准确率\n- 对照组：不加预热\n\n## 例子\n一条样例。\n\n## 结论和原因\n有用。\n")
     with open(os.path.join(board, "answers.jsonl"), "w", encoding="utf-8") as f:   # an objection to an earlier text of the card
         f.write(json.dumps({"id": "c:thin", "answer": "有意见", "text": "样本太少", "at": "2026-11-20T01:00:00Z", "digest": "0" * 64}, ensure_ascii=False) + "\n")
 
@@ -812,7 +816,7 @@ def make_tree(root):
 TREE_ROUTES = {"home": "#/p/tree/home", "tree": "#/p/tree/tree", "q": "#/p/tree/tree/q:warmup", "root": "#/p/tree/tree/q:stable",
                "card": "#/p/tree/tree/c:warmup-helps", "thin": "#/p/tree/tree/c:thin", "ghost": "#/p/tree/tree/c:ghost",
                "attempt": "#/p/tree/flow/a:2026-11-10-warmup", "attempt_via": "#/p/tree/flow/a:2026-11-10-warmup?q=warmup&c=warmup-helps",
-               "run": "#/p/tree/runs/r2?c=warmup-helps", "run_sample": "#/p/tree/runs/r2?c=warmup-helps&sid=s2", "todo": "#/todo", "overview": "#/overview",
+               "run": "#/p/tree/runs/r2?c=warmup-helps", "core": "#/p/tree/flow/a:2026-11-11-core", "run_sample": "#/p/tree/runs/r2?c=warmup-helps&sid=s2", "todo": "#/todo", "overview": "#/overview",
                "old_home": "#/p/demo/home", "old_tree": "#/p/demo/tree", "old_attempt": "#/p/demo/flow/a:2026-11-10-lr-sweep"}
 TREE_CLICKS = """<script>
 const wait = ms => new Promise(r => setTimeout(r, ms));
@@ -985,6 +989,16 @@ class Tree(unittest.TestCase):
         self.assertIn('class="chip on" data-sb="tree|r2" data-sbk="id" data-sbv="s2"', one)
         self.assertEqual(len(re.findall(r"<tr><td>s\d</td>", one)), 1)
         self.assertIn('href="#/p/tree/runs/r2?c=warmup-helps&amp;sid=s2"', self.m("card"))
+
+    def test_a_core_attempt_that_fails_its_review(self):
+        a, t = self.m("core"), self.text("core")
+        self.assertEqual(re.findall(r'<button class="opt[^"]*" data-opt="([^"]+)"', a), ["照样确认：成功", "照样确认：部分成功", "失败", "放弃"])
+        self.assertIn("核心实验的检查没过：一页纸「结果」里的数字都引用运行记录；总体图有误差范围。", t)
+        self.assertIn('data-opt="照样确认：成功">照样确认：成功<span class="rec">建议</span>', a)   # the drafted conclusion, behind the gate
+        self.assertIn("方案清单 开跑前定的", t)
+        plain = self.m("attempt")                                                 # not core: the four choices as before
+        self.assertNotIn("照样确认", plain)
+        self.assertIn("照样确认：成功", self.m("home"))                             # and in the list of what waits
 
     def test_cards_wait_on_the_todo_and_today_pages(self):
         self.assertIn("结论「加预热之后准确率更高。」", self.text("todo"))

@@ -423,6 +423,83 @@ def question_states(questions, claims, answers, stale=()):
     return out
 
 
+# ---- core attempts (core: true): the plan before the runs start, and a review before the conclusion is confirmed
+PLAN_ITEMS = ("指标", "数据划分", "测试集只在最后用一次", "对照组")
+_PLAN_LINE = re.compile(r"^\s*[-*]?\s*\**\s*(%s)\s*\**\s*[:：]\s*\**\s*(.*)$" % "|".join(PLAN_ITEMS))
+CORE_OPEN = ("计划中", "进行中")
+ATTEMPT_POSITIVE = ("成功", "部分成功")     # the conclusions a core attempt's review stands in front of
+ATTEMPT_REVIEW_LABEL = {"numbers": "一页纸「结果」里的数字都引用运行记录", "example": "有一条例子", "error": "总体图有误差范围"}
+MAX_REVIEW_ROWS = 20
+
+
+def is_core(meta):
+    """core: true (anything but an explicit false counts, as boardrun reads it)."""
+    return (meta or {}).get("core") not in (None, "false")
+
+
+def parse_plan(text):
+    """The 方案清单 section of an attempt -> {item: text} for the four fixed items."""
+    out = {}
+    for line in (text or "").split("\n"):
+        m = _PLAN_LINE.match(line)
+        if m:
+            out[m.group(1)] = m.group(2).strip().rstrip("*").strip()
+    return out
+
+
+def plan_problems(meta, sections):
+    """A core attempt that has not concluded yet: its plan says the metric, the data split, that the test set
+    is used once at the end, and the control group. [message]"""
+    if not is_core(meta) or (meta or {}).get("status") not in CORE_OPEN:
+        return []
+    if "方案清单" not in (sections or {}):
+        return ["核心实验没有「方案清单」一节：开跑前写清 %s（每项一行）" % "、".join(PLAN_ITEMS)]
+    plan = parse_plan(sections["方案清单"])
+    return ["「方案清单」缺「%s」" % k for k in PLAN_ITEMS if not plan.get(k)]
+
+
+def attempt_review(attempt, d):
+    """What a core attempt has to pass before the user confirms 成功 or 部分成功: the numbers in its one-pager's
+    结果 come from run records, it has an example, and a chart of its runs has a range on every value.
+    -> {"pass", "items": [{"key", "label", "ok", "note"}]}, like a card's review."""
+    secs, op = attempt.get("sections") or {}, attempt.get("onepager") or {}
+    items = []
+
+    def item(key, problems):
+        items.append({"key": key, "label": ATTEMPT_REVIEW_LABEL[key], "ok": not problems, "note": "；".join(problems)})
+
+    result = op.get("结果") or {}
+    nums = bare_numbers("%s\n%s" % (result.get("text") or "", result.get("extra") or ""), known_names(d.get("setup")))
+    item("numbers", ["有没有出处的数 %s：测出来的数用 {{run:…}} 引用，预期、阈值这类定下来的数写进反引号" % "、".join(nums[:5])] if nums else [])
+    example = _text(secs.get("例子"))
+    item("example", [] if example and not example.startswith("没有可展示的样例") else ["「例子」一节没有真实样例"])
+    compared = [ch for ch in _list(attempt.get("charts")) if ch.get("cells")]
+    item("error", [] if any(ch.get("has_error") for ch in compared)
+         else ["没有一张图的每个值都有误差范围（同一格要有 2 次以上运行，或者运行记录里有分子和分母并在 display.ratio 里写明）"])
+    return {"pass": all(i["ok"] for i in items), "items": items}
+
+
+def read_reviews(path):
+    """claims/<id>.review.jsonl -> the reviews others wrote for a card, oldest first:
+    [{"by", "at", "pass", "items": [{"label", "ok", "note"}], "note"}]. A place kept for a reviewing session;
+    nothing reads these to decide anything yet."""
+    out = []
+    with open(path, "rb") as f:
+        for line in f:
+            if len(out) >= MAX_REVIEW_ROWS:
+                break
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(row, dict) and isinstance(row.get("by"), str):
+                items = [{"label": str(i.get("label") or i.get("key") or ""), "ok": bool(i.get("ok")), "note": str(i.get("note") or "")}
+                         for i in _list(row.get("items")) if isinstance(i, dict)]
+                out.append({"by": row["by"], "at": row.get("at") if isinstance(row.get("at"), str) else None,
+                            "pass": bool(row.get("pass")), "items": items, "note": str(row.get("note") or "")})
+    return out
+
+
 def stale_ids(d):
     """Cards whose evidence is out of date."""
     return {c["meta"]["id"] for c in d.get("claims") or [] if c.get("stale") and isinstance(c["meta"].get("id"), str)}
@@ -484,6 +561,12 @@ def problems(d):
         for q in _list(a["meta"].get("questions")):
             if q not in q_ids:
                 out.append((a["file"], "questions 里的「%s」不是 questions/ 里的子问题" % q))
+        for msg in plan_problems(a.get("meta"), a.get("sections")):
+            out.append((a["file"], msg))
+        if is_core(a.get("meta")) and a["meta"].get("status") == "待确认" and a["meta"].get("proposed") in ATTEMPT_POSITIVE:
+            for it in ((d.get("attempt_reviews") or {}).get(a["meta"].get("id")) or {}).get("items") or []:
+                if not it["ok"]:
+                    out.append((a["file"], "核心实验的检查没过（%s）：%s" % (it["label"], it["note"])))
     answers, reviews = d.get("answers") or {}, d.get("claim_reviews") or {}
     for c in claims:
         m, f = c["meta"], c["file"]

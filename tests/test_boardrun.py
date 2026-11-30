@@ -446,7 +446,7 @@ class CoreExpectation(unittest.TestCase):
         def says(front, expect, status="计划中"):
             self.attempt(front, expect, status)
             return [c["what"].split("：")[0].split("（")[0] for c in boardtool.check(self.proj, path)
-                    if c["what"].startswith(("核心实验", "core ", "expect_skip"))]
+                    if c["what"].startswith(("核心实验", "core ", "expect_skip")) and "方案清单" not in c["what"]]   # the plan is another check
         self.assertEqual(says(["core: true"], None), ["核心实验还没有用户写的预期，boardrun 不会启动它的运行"])
         self.assertEqual(says(["core: true"], "用户没写", "进行中"), ["核心实验还没有用户写的预期，boardrun 不会启动它的运行"])
         self.assertEqual(says(["core: 是"], None), ["core 只能写 true 或 false", "核心实验还没有用户写的预期，boardrun 不会启动它的运行"])

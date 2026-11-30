@@ -171,3 +171,8 @@
 - 文档：`references/board-format.md`「运行结束后记录不改。」「程序不改卡」
 - 代码：`scripts/claims.py` 的 `claim_stale`；`scripts/projects.py` 的 `check_project`；`scripts/boardrun/boardrun/__init__.py` 的 `fingerprints`
 - 测试：`tests/test_claims.py` 的 `test_a_newer_run_makes_the_card_stale_without_touching_it`、`test_a_record_edited_after_its_run_ended_is_reported`、`test_data_or_metric_code_changed`；`tests/test_boardrun.py` 的 `test_fingerprints_of_data_and_metric_code`
+
+### R34 核心实验开跑前有方案清单，下结论前过检查，没过只能照样确认
+- 文档：`references/board-format.md`「核心实验在计划中、进行中时，正文要有一节」「程序先查三项」
+- 代码：`scripts/claims.py` 的 `plan_problems`、`attempt_review`；`platform/server.py` 的 `review_gate`
+- 测试：`tests/test_claims.py` 的 `test_the_plan_before_the_runs`、`test_the_review_before_a_success`；`tests/test_server.py` 的 `test_7_a_core_attempt_is_not_called_a_success_past_a_failed_review`

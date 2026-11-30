@@ -228,6 +228,57 @@ class Stale(unittest.TestCase):
         self.assertIn("不要改它", whats[0])
 
 
+class CoreAttempts(unittest.TestCase):
+    def attempt(self, status="进行中", core="true", plan=None, result="准确率 {{run:r1/test/accuracy}}", example="一条样例", charts=None, **meta):
+        secs = {"例子": example}
+        if plan is not None:
+            secs["方案清单"] = plan
+        m = dict({"id": "a1", "status": status}, **meta)
+        if core is not None:
+            m["core"] = core
+        return {"file": "attempts/a1.md", "meta": m, "sections": secs, "onepager": {"结果": {"text": result, "extra": ""}},
+                "charts": [{"cells": [{}], "has_error": True}] if charts is None else charts}
+
+    def test_the_plan_before_the_runs(self):
+        full = "- 指标：准确率\n- 数据划分：train / dev / test\n- 测试集只在最后用一次：是，调参只看 dev\n- 对照组：不加预热"
+        a = self.attempt(plan=full)
+        self.assertEqual(C.plan_problems(a["meta"], a["sections"]), [])
+        a = self.attempt(plan="- 指标：准确率\n- 对照组：")
+        self.assertEqual(C.plan_problems(a["meta"], a["sections"]), ["「方案清单」缺「数据划分」", "「方案清单」缺「测试集只在最后用一次」", "「方案清单」缺「对照组」"])
+        a = self.attempt()
+        self.assertIn("没有「方案清单」一节", C.plan_problems(a["meta"], a["sections"])[0])
+        for quiet in (self.attempt(core=None), self.attempt(core="false"), self.attempt(status="成功"), self.attempt(status="待确认")):
+            self.assertEqual(C.plan_problems(quiet["meta"], quiet["sections"]), [])        # not core, or already run: not asked for
+        self.assertEqual([w for _, w in C.problems({"attempts": [self.attempt()]})][0][:12], "核心实验没有「方案清单」")
+
+    def test_the_review_before_a_success(self):
+        r = C.attempt_review(self.attempt(), PROJECT)
+        self.assertTrue(r["pass"])
+        self.assertEqual([i["key"] for i in r["items"]], ["numbers", "example", "error"])
+        self.assertEqual(failed(C.attempt_review(self.attempt(result="错放 12%"), PROJECT)), ["numbers"])
+        self.assertEqual(failed(C.attempt_review(self.attempt(example="没有可展示的样例：半路失败"), PROJECT)), ["example"])
+        self.assertEqual(failed(C.attempt_review(self.attempt(charts=[{"cells": [{}], "has_error": False}, {"series": [{}]}]), PROJECT)), ["error"])
+        self.assertEqual(failed(C.attempt_review({"meta": {}}, {})), ["example", "error"])
+
+    def test_a_drafted_success_that_fails_is_reported(self):
+        a = self.attempt(status="待确认", proposed="成功", result="错放 12%")
+        d = {"attempts": [a], "attempt_reviews": {"a1": C.attempt_review(a, PROJECT)}}
+        whats = [w for _, w in C.problems(d)]
+        self.assertEqual(len(whats), 1)
+        self.assertIn("核心实验的检查没过（一页纸「结果」里的数字都引用运行记录）", whats[0])
+        a2 = self.attempt(status="待确认", proposed="失败", result="错放 12%")
+        self.assertEqual(C.problems({"attempts": [a2], "attempt_reviews": {"a1": C.attempt_review(a2, PROJECT)}}), [])   # a failure needs no review
+
+    def test_reviews_written_by_others(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = os.path.join(tmp, "c.review.jsonl")
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(json.dumps({"by": "复核会话", "at": "2026-12-01T00:00:00Z", "pass": False, "note": "样本偏少",
+                                    "items": [{"key": "samples", "ok": False, "note": "只看了 3 条"}, "x"]}, ensure_ascii=False) + "\nbroken\n{}\n")
+            self.assertEqual(C.read_reviews(p), [{"by": "复核会话", "at": "2026-12-01T00:00:00Z", "pass": False, "note": "样本偏少",
+                                                  "items": [{"label": "samples", "ok": False, "note": "只看了 3 条"}]}])
+
+
 def question(qid, parent=None):
     return {"file": "questions/%s.md" % qid, "meta": {"id": qid, "title": qid + "？", **({"parent": parent} if parent else {})}}
 

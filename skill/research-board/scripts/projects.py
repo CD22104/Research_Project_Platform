@@ -719,6 +719,9 @@ def scan_project(board, memo=None, new_memo=None):
         got = (b.cached(rel, st, claims.read_claim_samples) if st else None) or {"rows": [], "bad": 0}
         if st:
             bump("claims", st.st_mtime)
+        rel = c["file"][:-len(".md")] + ".review.jsonl"   # reviews written by others (a reviewing session, later); shown, not acted on
+        st = b.stat(rel)
+        c["reviews"] = (b.cached(rel, st, claims.read_reviews, []) if st else None) or []
         c["samples"] = [dict(x, check=claims.check_sample(x, index_of)) for x in got["rows"]]
         c["samples_bad"] = got["bad"]
         c["digest"] = claims.claim_digest(c["body"], c["samples"])
@@ -837,6 +840,13 @@ def scan_project(board, memo=None, new_memo=None):
                 out["claim_reviews"][c["meta"]["id"]] = claims.claim_review(c, out)
             except Exception as e:  # a review must never break the scan
                 b.errors.append({"file": c["file"], "error": _err(e)})
+    out["attempt_reviews"] = {}   # core attempts only: what stands in front of 成功 / 部分成功
+    for a in records["attempts"]:
+        if claims.is_core(a["meta"]) and isinstance(a["meta"].get("id"), str):
+            try:
+                out["attempt_reviews"][a["meta"]["id"]] = claims.attempt_review(a, out)
+            except Exception as e:
+                b.errors.append({"file": a["file"], "error": _err(e)})
     try:
         out["checks"] = check_project(out)
     except Exception as e:  # a check must never break the scan
@@ -1223,7 +1233,7 @@ def scan_root(root, prev=None, memo=None, new_memo=None, log=None):
 
 def empty_project(name):
     return {"name": name, "project": {}, "plan": None, "versions": [], "tracks": [], "attempts": [], "method": [],
-            "tasks": [], "decisions": [], "questions": [], "claims": [], "claim_reviews": {}, "runs": [], "example": {"walkthrough": None, "probe_head": []}, "setup": None, "flow": None,
+            "tasks": [], "decisions": [], "questions": [], "claims": [], "claim_reviews": {}, "attempt_reviews": {}, "runs": [], "example": {"walkthrough": None, "probe_head": []}, "setup": None, "flow": None,
             "todos": [], "answers": {}, "marks": {}, "seen_at": None, "docs": [], "figures": [], "papers": [], "paper_marks": {},
             "data_samples": {}, "data_samples_skipped": [], "checks": [], "updated": {}, "errors": [], "scanned_at": None}
 
@@ -1371,7 +1381,9 @@ def summary(data):
             m = a.get("meta", {})
             aid = m.get("id") if isinstance(m.get("id"), str) else None
             proposed = m.get("proposed") if m.get("proposed") in ATTEMPT_CHOICES else None
+            rv = (data.get("attempt_reviews") or {}).get(aid) if aid else None
             pending.append({"file": a.get("file"), "id": m.get("id"), "status": m.get("status"), "needs": needs,
+                            "failed": [i["label"] for i in (rv or {}).get("items") or [] if not i["ok"]],
                             "title": m.get("title"), "track": m.get("track"), "proposed": proposed,
                             "conclusion": ((a.get("sections") or {}).get("结论和原因") or "")[:600],
                             "answer": answers.get("a:" + aid) if aid and "结论待确认" in needs else None})

@@ -407,12 +407,23 @@ function todoItem(t, project, now) {
     replyBox(pname, String(t.id), opts, t.recommend, t.answer, now, t) +
     `<div class="small">${t.where ? esc(t.where) + ' · ' : ''}${isoAgo(t.created, now)}记下${t.by ? ' · 由 ' + esc(t.by) : ''}</div></li>`;
 }
+// A core attempt whose review has not passed (failed: the labels of what it lacks) can be called a success only with
+// 照样确认 and the user's own words; the other conclusions stay as they are.
+const OVERRIDE = '照样确认：';
+const attemptChoices = failed => (failed || []).length ? [OVERRIDE + '成功', OVERRIDE + '部分成功', '失败', '放弃'] : ['成功', '部分成功', '失败', '放弃'];
+const attemptAnswer = a => a && a.override ? Object.assign({}, a, {answer: OVERRIDE + a.answer}) : a || null;
+function attemptReply(project, id, proposed, failed, answer, now) {
+  const gated = (failed || []).length > 0;
+  return (gated ? `<div class="ctx">核心实验的检查没过：${esc(failed.join('；'))}。要定成成功或部分成功，只能「照样确认」，并写下你的原话。</div>` : '') +
+    replyBox(project, 'a:' + id, attemptChoices(failed), gated && ['成功', '部分成功'].includes(proposed) ? OVERRIDE + proposed : proposed, attemptAnswer(answer), now, null,
+      gated ? {placeholder: '照样确认时写下你的原话（为什么检查没过也确认）'} : {});
+}
 // an attempt whose conclusion waits for the user: the drafted conclusion and the four choices
 function confirmItem(p, a, now) {
   return `<li><div><span class="pill t-todo">确认结论</span> <span class="ttext">尝试「${esc(a.title || a.id)}」</span>
       <a class="more" href="${plink(p.name, 'flow', 'a:' + a.id)}">看这次尝试 →</a></div>
     ${a.conclusion ? `<div class="ctx md">${B.md(a.conclusion)}</div>` : ''}
-    ${replyBox(p.name, 'a:' + a.id, ['成功', '部分成功', '失败', '放弃'], a.proposed, a.answer, now)}</li>`;
+    ${attemptReply(p.name, a.id, a.proposed, a.failed, a.answer, now)}</li>`;
 }
 // every item that waits for (or got) a reply: to-dos, conclusions to confirm, candidate decisions
 function todoEntries(pj) {
@@ -1217,7 +1228,9 @@ function trackDetail(d, t) {
     ${bodySections(t.body, ['假设', '现状', '结局和原因']).replace('class="sec first"', 'class="sec"')}${stepRefs(d, 't:' + tid)}</div>`;
 }
 
-const SECTION_ORDER = ['一页纸', '假设', '预期', '改了什么', '结果', '例子', '结论和原因'];
+const SECTION_ORDER = ['一页纸', '方案清单', '假设', '预期', '改了什么', '结果', '例子', '结论和原因'];
+// what a core attempt's review lacks (labels); [] for an attempt that is not core or passes
+const attemptFailed = (d, id) => (((d.attempt_reviews || {})[id] || {}).items || []).filter(i => !i.ok).map(i => i.label);
 function attemptDetail(d, a, L) {
   const c = ctx(d), m = a.meta, name = d.name, pend = pendingOf(a), sec = a.sections || {};
   const t = c.trackById.get(m.track), ver = t && c.verById.get(c.homeOf.get(idOf(t)));
@@ -1234,7 +1247,8 @@ function attemptDetail(d, a, L) {
     : rs.waiting ? '运行都结束了，结果已出，等会话写结论' : esc(sentence('结果', sec['结果']) || '还没有结论');
   const answer = (d.answers || {})['a:' + attKey(a)];
   const confirm = m.status === '待确认' && typeof m.id === 'string'
-    ? `<div class="sec"><h3>等你确认结论</h3>${replyBox(name, 'a:' + m.id, ['成功', '部分成功', '失败', '放弃'], m.proposed, answer || null, d.now)}</div>` : '';
+    ? `<div class="sec"><h3>等你确认结论</h3>${attemptReply(name, m.id, m.proposed, attemptFailed(d, m.id), answer || null, d.now)}</div>` : '';
+  const plan = (sec['方案清单'] || '').trim() ? box('方案清单 <span class="faint">开跑前定的</span>', sec['方案清单'], '') : '';
   // 2. what happened: the hypothesis, what was changed, expected against observed
   const happened = `<div class="sec"><h3>发生了什么</h3>
     ${(sec['假设'] || '').trim() ? `<div class="kv2"><span>假设</span><div class="md">${B.md(sec['假设'])}</div></div>` : ''}
@@ -1258,7 +1272,7 @@ function attemptDetail(d, a, L) {
     <div class="dmeta"><span>${esc(attDate(a)) || '没有日期'}</span>${k >= 0 ? `<span>这条支线的第 ${k + 1} / ${siblings.length} 次尝试</span>` : '<span>没有归属支线</span>'}<span>${esc(a.file)}</span></div>
     ${methodIndex(d).stepsOfAttempt(a).length ? `<div class="chips mstepsof"><span class="small">改的是方法里的：</span>${methodIndex(d).stepsOfAttempt(a).map(x => stepLink(d, x)).join('')}</div>` : ''}
     ${Object.keys(a.onepager || {}).length ? onepagerBox(a) : `<div class="oneline s-${tone}">${line}</div>${onepagerBox(a, {missing: true})}`}
-    ${confirm}${happened}${example}${attemptCharts(d, a)}${data}${conclusion}${stepRefs(d, 'a:' + attKey(a))}${rest}${nav}</div>`;
+    ${confirm}${plan}${happened}${example}${attemptCharts(d, a)}${data}${conclusion}${stepRefs(d, 'a:' + attKey(a))}${rest}${nav}</div>`;
 }
 
 // numbers of an attempt's runs, following display (primary columns, numerator/denominator in one cell) and setup names
@@ -1829,7 +1843,9 @@ async function sendReply(key) {
   try {
     const direct = !!(box.querySelector('[data-direct]') || {}).checked;
     // a claim card whose review has not passed: 照样确认 is 确认 with override, and the server asks for the user's words
-    const sent = box.dataset.id.startsWith('c:') && answer === '照样确认' ? {answer: '确认', override: true} : {answer};
+    // and a core attempt whose review has not passed: 照样确认：成功 is 成功 with override
+    const sent = box.dataset.id.startsWith('c:') && answer === '照样确认' ? {answer: '确认', override: true}
+      : answer && answer.startsWith(OVERRIDE) ? {answer: answer.slice(OVERRIDE.length), override: true} : {answer};
     await postJSON('/api/answer', {project: box.dataset.p, id: box.dataset.id, ...sent, text, ...(direct ? {mode: '直接处理'} : {})});
     delete ui.pick[key]; delete ui.draft[key]; delete ui.editing[key]; delete ui.err[key]; delete ui.direct[key];
     await refreshAfterWrite(box.dataset.p);

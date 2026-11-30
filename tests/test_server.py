@@ -459,6 +459,11 @@ class Cards(ServerCase):
         board = treefix.make_tree(root)
         treefix.add_card(board, "thin", question="length", samples=treefix.CARD_SAMPLES[:1])   # fails the samples check
         treefix.add_card(board, "draft", question="length", status="起草")
+        for aid, core in (("2026-11-11-core", "core: true\n"), ("2026-11-11-plain", "")):   # the same record, core or not
+            treefix.write(os.path.join(board, "attempts", aid + ".md"),
+                          "---\nid: %s\ntitle: 下了结论的实验\ntrack: t1\ndate: 2026-11-11\nstatus: 待确认\nproposed: 成功\n%s---\n"
+                          "## 一页纸\n- 想回答：有用吗？\n- 怎么做：跑一次。\n- 预期：有用。\n- 结果：准确率高了 2%%。\n- 所以：有用。\n\n"
+                          "## 例子\n一条样例。\n\n## 结论和原因\n有用。\n" % (aid, core))
 
     def answer(self, cid, answer, text="", **more):
         status, body = self.post("/api/answer", dict({"project": "tree", "id": "c:" + cid, "answer": answer, "text": text}, **more))
@@ -539,3 +544,21 @@ class Cards(ServerCase):
         self.assertEqual(d["marks"], {})                                                    # not a document mark
         self.assertEqual(self.post("/api/mark", {"project": "tree", "seen": "all"})[0], 400)
         self.assertEqual(self.post("/api/mark", {"project": "nope", "seen": "home"})[0], 404)
+
+    def test_7_a_core_attempt_is_not_called_a_success_past_a_failed_review(self):
+        post = lambda aid, answer, text="", **more: self.post("/api/answer", dict({"project": "tree", "id": "a:" + aid, "answer": answer, "text": text}, **more))
+        d = self.get_json("/api/project/tree")
+        self.assertEqual(sorted(d["attempt_reviews"]), ["2026-11-11-core"])
+        self.assertEqual([i["key"] for i in d["attempt_reviews"]["2026-11-11-core"]["items"] if not i["ok"]], ["numbers", "error"])
+        status, body = post("2026-11-11-core", "成功")
+        self.assertEqual((status, json.loads(body)["failed"]), (409, ["numbers", "error"]))
+        self.assertEqual(post("2026-11-11-core", "部分成功", override=True)[0], 400)            # no words
+        self.assertEqual(post("2026-11-11-core", "失败")[0], 200)                               # a failure is not held back
+        status, body = post("2026-11-11-core", "成功", "照样确认：数字我核对过", override=True)
+        self.assertEqual(status, 200, body)
+        row = json.loads(body)["row"]
+        self.assertEqual((row["override"], row["failed"], "digest" in row), (True, ["numbers", "error"], False))
+        self.assertEqual(post("2026-11-11-plain", "成功")[0], 200)                              # not core: as before
+        pending = {p["id"]: p for p in next(x for x in self.get_json("/api/projects")["projects"] if x["name"] == "tree")["pending"]}
+        self.assertEqual(pending["2026-11-11-core"]["failed"], ["一页纸「结果」里的数字都引用运行记录", "总体图有误差范围"])
+        self.assertEqual(pending["2026-11-11-plain"]["failed"], [])

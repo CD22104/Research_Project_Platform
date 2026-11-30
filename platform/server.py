@@ -281,7 +281,7 @@ def post_answer(body):
     """Append one reply to a to-do, to a 待确认 attempt, to a 候选 decision or to a 待确认 claim card.
     -> (http code, response object)"""
     name, tid, answer, text = body.get("project"), body.get("id"), body.get("answer"), body.get("text") or ""
-    mode, card = body.get("mode"), None
+    mode, card, core_review = body.get("mode"), None, None
     if not (isinstance(name, str) and isinstance(tid, str) and 0 < len(tid) <= 200 and isinstance(text, str)
             and (answer is None or isinstance(answer, str)) and mode in (None, "直接处理")
             and body.get("override") in (None, True, False)):
@@ -299,6 +299,7 @@ def post_answer(body):
         if tid.startswith("a:"):
             choices = next((list(projects.ATTEMPT_CHOICES) for a in snap[name].get("attempts") or []
                             if a.get("meta", {}).get("id") == tid[2:] and "结论待确认" in (a.get("needs_input") or [])), None)
+            core_review = (snap[name].get("attempt_reviews") or {}).get(tid[2:]) if choices else None
         elif tid.startswith("c:"):  # confirming a claim card: only while its file still says 待确认
             card = next((c for c in snap[name].get("claims") or []
                          if c.get("meta", {}).get("id") == tid[2:] and c["meta"].get("status") == "待确认"), None)
@@ -321,6 +322,11 @@ def post_answer(body):
         if code:
             return code, out
         row.update(out)
+    if core_review is not None and answer in projects.claims.ATTEMPT_POSITIVE:   # a core attempt called a success
+        code, out = review_gate(core_review, text, body.get("override") is True)
+        if code:
+            return code, out
+        row.update(out)
     if mode and name != projects.SHARED:  # 直接处理: board dispatch starts a session for it within minutes
         row["mode"] = mode
     err = append_row(name, "answers", row)
@@ -337,16 +343,22 @@ def card_gate(data, card, answer, text, override):
     out = {"digest": card.get("digest")}   # an objection is to this text too: it stops counting once the card is revised
     if answer != "确认":
         return (None, out) if text else (400, {"error": "写下你的意见：哪里不同意，或者还想看什么"})
-    review = (data.get("claim_reviews") or {}).get(card["meta"]["id"]) or {"pass": False, "items": []}
-    if not review.get("pass"):
-        failed = [i for i in review.get("items") or [] if not i.get("ok")]
-        if not override:
-            return 409, {"error": "检查没过，不能直接确认：" + "；".join(i["label"] for i in failed), "need": "override",
-                         "failed": [i["key"] for i in failed]}
-        if not text:
-            return 400, {"error": "「照样确认」要写下你的原话：为什么检查没过也确认"}
-        out.update(override=True, failed=[i["key"] for i in failed])
-    return None, out
+    code, more = review_gate((data.get("claim_reviews") or {}).get(card["meta"]["id"]) or {"pass": False, "items": []}, text, override)
+    return (code, more) if code else (None, dict(out, **more))
+
+
+def review_gate(review, text, override):
+    """A review that has not passed lets a confirmation through only with override and the user's words.
+    -> (http code, error object), or (None, what to record: nothing, or override and the failed checks)."""
+    if review.get("pass"):
+        return None, {}
+    failed = [i for i in review.get("items") or [] if not i.get("ok")]
+    if not override:
+        return 409, {"error": "检查没过，不能直接确认：" + "；".join(i["label"] for i in failed), "need": "override",
+                     "failed": [i["key"] for i in failed]}
+    if not text:
+        return 400, {"error": "「照样确认」要写下你的原话：为什么检查没过也确认"}
+    return None, {"override": True, "failed": [i["key"] for i in failed]}
 
 
 def append_row(name, which, row):

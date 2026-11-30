@@ -124,7 +124,7 @@ function homeWaiting(d) {
     ...todos.filter(t => t.kind === 'blocking').map(t => todoItem(t, proj, d.now)),
     ...(hasTree(d) ? pendingCards(d).map(x => claimItem(proj, x, d.now)) : []),
     ...pending.map(a => confirmItem(proj, {id: a.meta.id, title: attName(a), proposed: a.meta.proposed,
-      conclusion: ((a.sections || {})['结论和原因'] || '').slice(0, 600), answer: answers['a:' + a.meta.id] || null}, d.now)),
+      conclusion: ((a.sections || {})['结论和原因'] || '').slice(0, 600), answer: answers['a:' + a.meta.id] || null, failed: attemptFailed(d, a.meta.id)}, d.now)),
     ...todos.filter(t => t.kind === 'decision').map(t => todoItem(t, proj, d.now)),
     ...cands.map(r => decisionItem(proj, {id: r.meta.id, title: r.meta.title || r.meta.id, decision: decLine(r), answer: answers['d:' + r.meta.id] || null, state: r.state}, d.now)),
     ...todos.filter(t => t.kind !== 'blocking' && t.kind !== 'decision').map(t => todoItem(t, proj, d.now))];

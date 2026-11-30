@@ -253,6 +253,10 @@ function cardRelated(d, atts) {
     ${papers.length ? `<ul class="papers">${papers.map(p => paperRow(d, p)).join('')}</ul>` : ''}</div>`;
 }
 
+// reviews others wrote for a card (claims/<id>.review.jsonl): shown as they are; the program's own checks are above
+const reviewsOf = c => (c.reviews || []).length ? `<div class="sec"><h3>复核记录 <span class="faint">${c.reviews.length} 条 · 别的会话写的，程序不据此做决定</span></h3>${c.reviews.map(r =>
+  `<div class="xrow"><div class="m1"><span class="pill t-${r.pass ? 'ok' : 'bad'}">${r.pass ? '通过' : '没通过'}</span> <span>${esc(r.by)}</span><span class="small">${r.at ? esc(B.when(r.at)) : ''}</span></div>
+    ${r.note ? `<div class="m2">${esc(r.note)}</div>` : ''}${r.items.length ? `<ul class="rv">${r.items.map(i => `<li class="${i.ok ? 'ok' : 'bad'}"><span class="sym">${i.ok ? '✔' : '✗'}</span> ${esc(i.label)}${i.note ? `<div class="small">${esc(i.note)}</div>` : ''}</li>`).join('')}</ul>` : ''}</div>`).join('')}</div>` : '';
 const noCharts = t => String(t || '').replace(/^```chart[ \t]*\n[\s\S]*?^```[ \t]*$/gm, '').trim();   // a section's text without its chart descriptions
 function claimDetail(d, c) {
   const T = tree(d), n = d.name, id = c.meta.id, st = T.cstate(id), rv = T.review(id), sec = c.sections || {};
@@ -290,7 +294,7 @@ function claimDetail(d, c) {
     <div class="sec"><h3>具体数据 <span class="faint">和图是同一份数，来自运行记录，不是手抄的</span></h3>
       ${(c.charts || []).map(ch => chartTable(d, ch, via)).join('')}
       <div class="small">正文引用的数：</div>${citedNumbers(d, c)}</div>
-    ${samples}${box('别的解释', '别的解释')}${box('局限', '局限')}${evidence}${checks}${cardRelated(d, atts)}</div>`;
+    ${samples}${box('别的解释', '别的解释')}${box('局限', '局限')}${evidence}${checks}${reviewsOf(c)}${cardRelated(d, atts)}</div>`;
 }
 
 function tabTree(d, r) {
