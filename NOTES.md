@@ -1,53 +1,61 @@
 # 控制台开发：交接
 
-## ▶ 下一个会话从这里开始（2026-11-30）
-**现在的状态**：可靠性关卡六道全部做完并上线（详见下面「可靠性关卡」一节）。「模板可以写 servers」也已上线：6 台都是 skill fd958443…（来自 da194a4），配置 cc11d0c6…，`vllm-qwen3` 带 `servers: ["xtraa100"]`。我这边 git push 认证一直失败，推送要用户同意后用推送脚本做（研究服务台会去问）。上一个对话上下文太长，所以换新会话。
+## ▶ 下一个会话从这里开始（2026-12-01）
+**现在的状态**：「问题树、结论卡、图表、节点复核」四批都做完了（提交 62d488a…3d80c6f，测试 302 个全过，控制台已重启并在真实项目上核对过）。**skill 还没分发、boardrun 还没发布、提交还没推送**，都在下面的上线清单里。需求原文：`~/desk/requests/2026-11-30-question-tree-claims-charts.md`。
 
-**新需求：问题树、结论卡、图表、节点复核**。原文在 `~/desk/requests/2026-11-30-question-tree-claims-charts.md`，先读它。这是核心代码：先给用户接口方案（有真正的取舍处给 2–3 种做法）、要替用户定的设计决定、函数签名和关键测试，用户确认后再实现，可以分批上线。旧项目没有问题树时要照常显示。全局规则那一句「总体图表和具体数据都要呈现」由研究服务台起草。
+### 上线清单（给研究服务台；用户同意后做）
+1. **推送**：我这边认证不过，要用户同意后运行 `bash ~/desk/tools/push-with-github-token.sh ~/gpu-board`。
+2. **分发 skill**：提交 `3d80c6f`，新版本 `9550b98415328754a3108d800b3a489048226e2fa6e6b08a4ae3bdfbce5d9837`，旧版本 `fd958443…`。钩子、个人配置、crontab 都不用改。给用户看的改动主要在 `references/board-format.md`（问题树和结论卡、图表、核心实验的方案清单和下结论前的检查、运行结束后记录不改、`setup.json` 的 `path` / `metric_code`）、`brief-and-map.md`、`rules.md`（R29–R34）、`SKILL.md` 第 5 步。
+3. **发布 boardrun**（`scripts/publish-boardrun.sh`）：**和分发 skill 同时做，我故意没先发**。新 boardrun 写的记录带 `boardrun: 2`，这种记录结束后再被改，记录检查会报；会话要先从新文档知道这条规矩。新 boardrun 还会按 `setup.json` 记指纹（没写路径的项目什么都不做）。
+4. **全局规则**那句「汇报结果时，总体图表和具体数据都要呈现」由研究服务台起草。skill 里对应的原句在 `brief-and-map.md`：「汇报结果时，总体图表和具体数据都要给」。加了全局规则后告诉我，在 rules.md 里补一条带「来源」的规矩。
+5. **试点**：转告 monitor-bench 的项目会话（skill 分发后）：
+   - 建 `questions/`（3–5 个子问题），实验加 `questions`；第一张结论卡用需求里的例子（直接判断的错放有多少是标签问题）。
+   - `project.json` 写 `display.settings`（判断「同配置」用）和 `display.ratio`（有分子分母才有误差范围）；`setup.json` 给数据集写 `path`、写 `metric_code`。
+   - 审查（25/42、0/50）现在只在文档里，要补成运行记录（带样本），结论卡才能引用。旧运行没有分子分母、没有指纹、每个只留了 20 条样本，所以第一张卡多半要用户「照样确认」，正好检验这个出口。
+6. **会多出来的检查**：atlas-agent-eval 有一个进行中的核心实验没有「方案清单」（新规矩，控制台已经在列）。monitor-bench 有 82 个旧运行的 `run.json` 在结束约 13 小时后被改过；旧记录没有 `boardrun: 2`，不会被报，但以后不能再这样改。
 
-### 问题树和结论卡：进度（2026-12-01）
-用户 2026-11-30 确认了方案：五处取舍都按推荐（①自定小 JSON 图表格式，用现有 SVG 画；②误差范围程序算：同格多运行取均值和最小–最大，单运行有分子分母算二项区间；③boardrun 启动时自动记数据和指标代码的指纹；④样本原样抄进 `claims/<id>.samples.jsonl`；⑤首页「这些我看过了」按钮写进 marks.jsonl），28 条设计决定、签名和测试都同意。12-01 说「今晚尽量完成开发」。
+### 做了什么（按批）
+用户 2026-11-30 确认了方案（五处取舍都按推荐，28 条设计决定、签名和测试都同意），12-01 说「今晚尽量完成开发」。
+- **第一批：问题树和结论卡**
+  - `scripts/claims.py`（新，纯函数）：`bare_numbers`、`check_sample`、`claim_review`、`claim_states`、`question_states`、`live_answer`、`problems`、`claim_digest`。
+  - `projects.py` 读 `questions/`、`claims/`、`<id>.samples.jsonl`；每张卡带 `samples`（各有 `check`）、`digest`、`charts`、`stale`、`cannot_tell`、`reviews`；`claim_reviews` 每次扫描现算。
+  - `server.py`：`post_answer` 认 `c:<结论 id>`；`card_gate` / `review_gate` 把关（没过要 `override` 加原话，409 带 `failed`）；`api_project` 给 `claim_states`、`question_states`、`changes`。
+  - `platform/tree.js`（新）：问题树、子问题页、结论卡页、路径、图表块、样本浏览、「上次看过之后」。有问题树的项目多一个「问题」页签，首页顺序是 简报 → 上次看过之后 → 问题树 → 等你 → 折叠的地图。
+- **第二批：图表**
+  - `scripts/charts.py`（新，纯函数）：`parse_chart_specs`（正文里的 `chart` 代码块）、`chart_data`、`rule_problems`、`auto_specs`、`color_order`、`wilson`。
+  - 图表数据在 Python 里算，放进项目 JSON；`common.js` 的 `B.plot` / `B.plotTable` 只画。8 个系列色是 dataviz skill 里验证过的那一组（CSS 变量 `--s1…--s8`，深色另有一组），对照组画灰色。
+  - 每个实验都有自动图（旧项目也有，这是唯一改变旧项目页面的地方）。
+  - `/api/samples/<项目>/<运行>`：只读，翻页和筛选一次运行留下的样本；结论卡的样本链接带 `?sid=` 直接定位。
+- **第三批：指纹、过期、上次看过**
+  - boardrun 的 `fingerprints`：按 `setup.json` 的 `datasets[].path` 和 `metric_code` 算 sha256，写进 `run.json` 的 `pins`；每个文件的哈希按路径、大小、修改时间记在 `~/.local/state/research-board/pins/`，大数据集只读一遍。什么都没写时不读不记。
+  - `claim_stale`：同配置的新运行（`display.settings`）、数据指纹变了、指标代码指纹变了。只标不改；已确认的卡显示「过期，待复核」，子问题显示「过期」。
+  - `marks.jsonl` 多一种行 `{"seen": "home"}`；`changes_since` 列新结论、过期结论、新完成的运行。
+- **第四批：核心实验**
+  - 「方案清单」四项（计划中、进行中的核心实验）；下结论前的检查 `attempt_review`（一页纸数字有出处、有例子、图里有误差范围）；控制台给「照样确认：成功 / 部分成功」。
+  - `claims/<id>.review.jsonl`：给以后的复核会话留的位置，现在只读出来显示。
 
-**第一批做完**（提交 62d488a…f1dcb91，测试 267 个全过，控制台已重启；skill 3fcfdb51…，**还没分发**）：
-- `skill/.../scripts/claims.py`（新，纯函数）：`bare_numbers`、`check_sample`、`claim_review`（五项：sections / evidence / numbers / samples / selfcheck）、`claim_states`、`question_states`、`live_answer`、`problems`、`claim_digest`。
-- `projects.py`：读 `questions/`、`claims/` 和 `<id>.samples.jsonl`；每张卡带 `samples`（各有 `check`）、`digest`；`claim_reviews` 每次扫描现算；`read_answers` 多留 `digest` / `override` / `failed`；summary 有 `claims_pending`。
-- `server.py`：`post_answer` 认 `c:<结论 id>`（确认 / 有意见），`card_gate` 把关（没过检查要 `override` 加原话，409 带 `failed`）；`api_project` 给 `claim_states`、`question_states`。
-- `platform/tree.js`（新）：问题树、子问题页、结论卡页、路径；有问题树的项目多一个「问题」页签，首页先是树，地图折叠在下面；尝试和运行页顶上有路径（按 `?q=`、`?c=` 记来路）。
-- 文档：board-format.md「问题树和结论卡」一节、answers 的 `c:`、处理回复第 6 步；brief-and-map.md 的阅读标准；rules.md R29–R31；使用说明；事实包列问题树和等确认的卡。
-- 和方案不同或细化的地方（已告诉用户）：
-  - 「有意见」只对当时那一版的卡算数：回复里也记 `digest`，卡一改，这条意见失效，卡重新等确认。
-  - 「具体数据」第一批先列正文里 `{{run:…}}` 引用到的数；第二批换成图表的同一份数据。
-  - 裸数字的豁免：反引号里的、紧挨字母的（v1.5）、`95% 区间`、setup.json 里模型 / 数据集 / 方法的名字。
-  - 结论卡的 `evidence` 只写运行编号，依据的实验由运行带出来。
-- 测试夹具：有问题树的项目不放进 fixtures，由 `tests/treefix.py` 的 `make_tree` 在测试副本里现建。`test_server.py` 拆出了 `ServerCase`（可带 `prepare`）。
-- 顺手修了：`test_tasks.TaskBegin.test_8_command_line` 会数到本机真实的任务会话（那晚正好 4 个，撞上默认上限），配置里加了够不着的上限。
-- 页签又多了一个，1300 px 宽也出现横向滚动条。
+### 和方案不同或细化的地方（都告诉过用户）
+- 「有意见」只对当时那一版的卡算数：回复里也记 `digest`，卡一改，意见失效，卡重新等确认。
+- 裸数字的豁免：反引号里的、紧挨字母的（v1.5）、`95% 区间`、`setup.json` 里模型 / 数据集 / 方法的名字。
+- 结论卡的 `evidence` 只写运行编号，依据的实验由运行带出来；`data_version`、`code_commit` 不手写（写了会被检查指出）。
+- 「运行结束后记录被改」只查带 `boardrun: 2` 的记录，否则 monitor-bench 一上线就多 82 条旧账。
+- 核心实验的检查只在「待确认且建议成功 / 部分成功」时进记录检查，不追溯已经下过结论的旧实验。
+- 散点图里一个点要横纵两个数都有的运行才算。
 
-上一个会话读完需求后记下的要点，新会话不用再摸一遍：
-- **能直接用的现成东西**：
-  - 正文引用数字已经有 `{{run:<运行>/<分组>/<指标>}}`（board-format.md「不要手抄指标表」那段），控制台会显示运行里的值并链接过去。「结论里的数字必须引用运行并且一致」可以这样查：正文里不在引用里的裸数字报出来；用引用的数，天然和运行一致。
-  - 尝试详情已经按 `display` 和 `setup.json` 自动画指标表和条形图（projects.py 的 display、app.js 的 runsTable/runsPivot/settingColumns/metricBetter，common.js 里自己画的 SVG）。图表的 A 档（默认）主要是把这些整理成固定几种图。
-  - 「上次看过」现在存在浏览器的 localStorage 里（work.js 的 `SEEN_KEY` / `prevSeen`，app.js 的 `lastSeenOf`），换浏览器就没了。需求说可以记进 marks.jsonl，就要走控制台的写接口（只能写 answers/marks/names，要过 `write_refused`）。
-  - 图解（figures/）只能放在 `sandbox="allow-scripts"` 的 iframe 里，不给 same-origin。B 档照旧。
-  - 记录检查在 projects.py 的 `check_project`；写文件后的检查钩子 `board check --hook` 会把问题当场交给会话。
-- **要和用户定的几处**：
-  - C 档声明式图表的格式和渲染：控制台现在不依赖任何外部库。可以照 Vega-Lite 的思路定一个很小的 JSON 子集、用现有的 SVG 代码画，也可以把 Vega-Lite 打包进来（体积和安全要看）。我倾向前者。
-  - `data_version` 从哪来：setup.json 的数据集加版本或哈希，或者运行记录里写数据快照。还有「同配置的新运行」怎么判断（config 完全相同）。
-  - 复核结果放哪，要给以后的复核会话留接口：例如 `claims/<id>.review.json`，或者 `reviews/` 目录，每条记 by（code / session / agent）、时间、通过与否、缺什么。
-  - 「照样确认」的原话记在哪：用户在控制台确认时写进 answers.jsonl，和现在确认尝试结论的做法一样。
-  - 运行记录永远不改：现在收尾程序会把死掉的运行改成「被中断」，这算不算例外，要说清楚。
-- **分批的建议**：
-  1. 格式和扫描：questions/、claims/、尝试的 `questions`，记录检查里的复核清单（数字有没有引用、图/数/样本/误差是否齐全），控制台首页的问题树和顶部路径。
-  2. 声明式图表：点图跳到运行、再到样本，图和表来自同一份数据。
-  3. 过期检测和「上次看过之后有什么变化」。
-  4. 开跑前的实验方案清单；没过检查不能确认，除非用户说「照样确认」。
-- **迁移**：先拿 monitor-bench 试点（需求里的真实例子就是它的 `2026-11-24-authgate-l1` 和 `authgate-fa-audit`），由它的项目会话补问题树，其他项目之后再说。
-- **别忘了**：
-  - 示例和测试里不要写真实的项目名、记录 id、服务器名（导出扫描会拦）。
-  - 改了 skill 要跑 make-manifest。
-  - rules.md 有新规矩要加编号和测试。
-  - 全套测试的输出先存到文件里再看。
+### 还没做、或者知道不够好的
+- 文档和论文的 `about` 还不能指向子问题或结论卡；正文里也没有 `{{q:…}}`、`{{c:…}}` 这种引用。
+- 时间线和设计思路页（`design.js`）没有加问题树的内容。
+- 图上的提示只有鼠标悬停的文字（SVG `<title>`），没有十字线；深色那组颜色没在控制台自己的深色底上重新校验（校验脚本要 node，机器上没有，是在无头浏览器里跑的，深色那次没拿到报告）。
+- 页签又多了一个，1500 px 宽也会横向滚动。
+- 指纹的缓存按「路径、大小、修改时间」认文件：同一秒内改了内容、大小又没变的文件会认不出来（测试里碰到过，实际数据集很难撞上）。
+- boardrun 每个运行最多留 200 条样本；结论卡要引用的样本必须在这 200 条里。
+- 复核会话还没有：`review.jsonl` 只定了格式。
 
+### 测试要知道的
+- 有问题树的项目不放进 fixtures，由 `tests/treefix.py` 的 `make_tree` / `add_card` 在测试副本里现建。`test_server.py` 拆出了 `ServerCase`（可带 `prepare`）。
+- 夹具和文档的例子里不要出现真实项目里的名字：导出扫描拦过一次（board-format.md 的例子用了一个真实的策略名）。
+- 修了 `test_tasks.TaskBegin.test_8_command_line`：它会数到本机真实的任务会话（那晚正好 4 个，撞上默认上限）。
+- 偶发失败照旧：`test_frontend.Interactions.test_clicks` 的 `fig_probes` 为空（这次 6 遍全套出现 2 次，单独重跑都过）。
 
 ## 可靠性关卡（方案 A，研究服务台 2026-11-27 转来，需求原文 `~/desk/requests/2026-11-27-reliability-gates.md`）
 用户的原则：只在顺序固定、出过事的地方用代码把关；每道关卡都有出口（用户明确说跳过就记下理由，不卡死人）。分三批做。
