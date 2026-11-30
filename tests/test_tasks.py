@@ -207,8 +207,8 @@ class TaskBegin(Base):
 
     def test_8_command_line(self):
         cfg = os.path.join(self.tmp, "config.json")
-        with open(cfg, "w") as f:
-            json.dump({"projects_root": self.root, "servers": []}, f)
+        with open(cfg, "w") as f:   # the command line counts this machine's real task sessions: a limit they cannot reach
+            json.dump({"projects_root": self.root, "servers": [], "max_task_sessions": 99}, f)
         def cli(*args, cwd=self.proj):
             return subprocess.run([sys.executable, os.path.join(os.path.join(os.path.dirname(HERE), "skill", "research-board", "scripts"), "boardtool.py"), "task-begin", *args],
                                   cwd=cwd, capture_output=True, text=True, timeout=60,
