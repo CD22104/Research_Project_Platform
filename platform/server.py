@@ -241,7 +241,8 @@ def rc_entries():
 
 # ---------------------------------------------------------------- what the console writes
 # Only these, all from the console page itself (see write_refused):
-#   replies to to-dos -> <project>/board/answers.jsonl (append only; sessions act on them when told to)
+#   replies to to-dos -> <project>/board/answers.jsonl (append only; sessions act on them when told to);
+#                        confirming an attempt, a decision or a claim card is such a reply too
 #   document marks    -> <project>/board/marks.jsonl (append only; 看过 / 确认, sessions may read them)
 #   paper ticks       -> the same marks.jsonl, rows with "paper" instead of "file" (读过 or null)
 #   display names     -> state/names.json here on a100 (console-only setting, not in the project)
@@ -276,11 +277,13 @@ def _utc_now():
 
 
 def post_answer(body):
-    """Append one reply to a to-do or to a 待确认 attempt. -> (http code, response object)"""
+    """Append one reply to a to-do, to a 待确认 attempt, to a 候选 decision or to a 待确认 claim card.
+    -> (http code, response object)"""
     name, tid, answer, text = body.get("project"), body.get("id"), body.get("answer"), body.get("text") or ""
-    mode = body.get("mode")
+    mode, card = body.get("mode"), None
     if not (isinstance(name, str) and isinstance(tid, str) and 0 < len(tid) <= 200 and isinstance(text, str)
-            and (answer is None or isinstance(answer, str)) and mode in (None, "直接处理")):
+            and (answer is None or isinstance(answer, str)) and mode in (None, "直接处理")
+            and body.get("override") in (None, True, False)):
         return 400, {"error": "请求格式不对"}
     text = _clean(text, True)
     if len(text) > MAX_REPLY:
@@ -295,6 +298,10 @@ def post_answer(body):
         if tid.startswith("a:"):
             choices = next((list(projects.ATTEMPT_CHOICES) for a in snap[name].get("attempts") or []
                             if a.get("meta", {}).get("id") == tid[2:] and "结论待确认" in (a.get("needs_input") or [])), None)
+        elif tid.startswith("c:"):  # confirming a claim card: only while its file still says 待确认
+            card = next((c for c in snap[name].get("claims") or []
+                         if c.get("meta", {}).get("id") == tid[2:] and c["meta"].get("status") == "待确认"), None)
+            choices = list(projects.claims.CLAIM_CHOICES) if card else None
         elif tid.startswith("d:"):  # adopting a decision: only while its file still says 候选
             choices = next((list(projects.DECISION_CHOICES) for r in snap[name].get("decisions") or []
                             if r.get("meta", {}).get("id") == tid[2:] and r["meta"].get("status") in (None, "候选")), None)
@@ -308,10 +315,37 @@ def post_answer(body):
     if answer is not None and answer not in choices:
         return 400, {"error": "选项不在这条待办的选项里"}
     row = {"id": tid, "answer": answer, "text": text, "at": _utc_now(), "by": "console"}
+    if card is not None:
+        code, out = card_gate(snap[name], card, answer, text, body.get("override") is True)
+        if code:
+            return code, out
+        row.update(out)
     if mode and name != projects.SHARED:  # 直接处理: board dispatch starts a session for it within minutes
         row["mode"] = mode
     err = append_row(name, "answers", row)
     return (503, {"error": err}) if err else (200, {"ok": True, "row": row})
+
+
+def card_gate(data, card, answer, text, override):
+    """What stands between a claim card and the user's 确认. -> (http code, error object), or (None, what to
+    record with the reply). A card whose review has not passed is confirmed only with override and the
+    user's own words why; the reply then records that, and which checks had failed. Every confirmation
+    records the digest of what was confirmed, so a later edit of the card shows."""
+    if answer is None:
+        return 400, {"error": "选「确认」或「有意见」"}
+    if answer != "确认":
+        return (None, {}) if text else (400, {"error": "写下你的意见：哪里不同意，或者还想看什么"})
+    review = (data.get("claim_reviews") or {}).get(card["meta"]["id"]) or {"pass": False, "items": []}
+    out = {"digest": card.get("digest")}
+    if not review.get("pass"):
+        failed = [i for i in review.get("items") or [] if not i.get("ok")]
+        if not override:
+            return 409, {"error": "检查没过，不能直接确认：" + "；".join(i["label"] for i in failed), "need": "override",
+                         "failed": [i["key"] for i in failed]}
+        if not text:
+            return 400, {"error": "「照样确认」要写下你的原话：为什么检查没过也确认"}
+        out.update(override=True, failed=[i["key"] for i in failed])
+    return None, out
 
 
 def append_row(name, which, row):
@@ -430,6 +464,8 @@ def api_project(name):
     now = time.time()
     out["runs"] = [with_state(r, r["run"], r.get("heartbeat"), now) for r in data["runs"]]
     out["decision_states"] = projects.decision_states(data.get("decisions") or [], data.get("answers") or {})
+    out["claim_states"] = projects.claims.claim_states(data.get("claims") or [], data.get("answers") or {})
+    out["question_states"] = projects.claims.question_states(data.get("questions") or [], data.get("claims") or [], data.get("answers") or {})
     out["papers_elsewhere"] = projects.papers_read_elsewhere(snap, name)
     return out
 

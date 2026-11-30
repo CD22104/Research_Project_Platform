@@ -12,6 +12,8 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
+sys.path.insert(0, HERE)
+import treefix  # noqa: E402
 FIXTURES = os.path.join(HERE, "fixtures", "projects")
 
 
@@ -144,12 +146,17 @@ class Liveness(unittest.TestCase):
                            self.srv({2: [{"pid": 999999, "user": "x"}]}), me), "running")  # strings tolerated
 
 
-class Http(unittest.TestCase):
+class ServerCase(unittest.TestCase):
+    """server.py on a throwaway unix socket, serving a copy of the fixtures (plus what prepare adds to the copy)."""
+    prepare = None
+
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.mkdtemp()
         cls.root = os.path.join(cls.tmp, "projects")
         shutil.copytree(FIXTURES, cls.root, symlinks=True)
+        if cls.prepare:
+            cls.prepare(cls.root)
         secret = os.path.join(cls.tmp, "secret.png")
         with open(secret, "w") as f:
             f.write("outside")
@@ -219,6 +226,9 @@ class Http(unittest.TestCase):
         status, _, body = cls.get(path)
         assert status == 200, (path, status)
         return json.loads(body)
+
+
+class Http(ServerCase):
 
     def test_projects_list(self):
         d = self.get_json("/api/projects")
@@ -438,3 +448,69 @@ class Http(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Cards(ServerCase):
+    """Claim cards over HTTP: the user confirms in the console, and a card whose review has not passed is
+    confirmed only with the user's own words."""
+
+    @staticmethod
+    def prepare(root):
+        board = treefix.make_tree(root)
+        treefix.add_card(board, "thin", question="length", samples=treefix.CARD_SAMPLES[:1])   # fails the samples check
+        treefix.add_card(board, "draft", question="length", status="起草")
+
+    def answer(self, cid, answer, text="", **more):
+        status, body = self.post("/api/answer", dict({"project": "tree", "id": "c:" + cid, "answer": answer, "text": text}, **more))
+        return status, json.loads(body)
+
+    def rows(self):
+        path = os.path.join(self.root, "tree", "board", "answers.jsonl")
+        if not os.path.exists(path):
+            return []
+        with open(path, encoding="utf-8") as f:
+            return [json.loads(l) for l in f]
+
+    def test_1_the_project_page_gets_the_tree(self):
+        d = self.get_json("/api/project/tree")
+        self.assertEqual({k: v["status"] for k, v in d["question_states"].items()}, {"stable": "没开始", "warmup": "待确认", "length": "待确认"})
+        self.assertEqual(d["claim_states"], {"warmup-helps": "待确认", "thin": "待确认", "draft": "起草"})
+        self.assertTrue(d["claim_reviews"]["warmup-helps"]["pass"])
+        self.assertFalse(d["claim_reviews"]["thin"]["pass"])
+        demo = self.get_json("/api/project/demo")
+        self.assertEqual((demo["question_states"], demo["claim_states"], demo["questions"], demo["claims"]), ({}, {}, [], []))
+
+    def test_2_a_card_that_passes_is_confirmed(self):
+        status, out = self.answer("warmup-helps", "确认", override=True)       # nothing to override: not recorded
+        self.assertEqual(status, 200, out)
+        d = self.get_json("/api/project/tree")
+        card = next(c for c in d["claims"] if c["meta"]["id"] == "warmup-helps")
+        self.assertEqual(self.rows()[-1], dict(out["row"], digest=card["digest"]))
+        self.assertNotIn("override", out["row"])
+        self.assertEqual((d["claim_states"]["warmup-helps"], d["question_states"]["warmup"]["status"]), ("确认", "已回答"))
+        self.assertEqual(card["meta"]["status"], "待确认")                      # the file is the session's to change
+
+    def test_3_a_card_that_fails_needs_the_users_own_words(self):
+        status, out = self.answer("thin", "确认")
+        self.assertEqual((status, out["need"], out["failed"]), (409, "override", ["samples"]))
+        self.assertIn("样本原文", out["error"])
+        self.assertEqual(self.answer("thin", "确认", override=True)[0], 400)   # no words
+        self.assertFalse([r for r in self.rows() if r["id"] == "c:thin"])     # nothing written so far
+        status, out = self.answer("thin", "确认", "照样确认：样本我在别处看过了", override=True)
+        self.assertEqual(status, 200, out)
+        row = self.rows()[-1]
+        self.assertEqual((row["override"], row["failed"], row["text"]), (True, ["samples"], "照样确认：样本我在别处看过了"))
+        got = self.get_json("/api/project/tree")["answers"]["c:thin"]
+        self.assertEqual((got["override"], got["failed"]), (True, ["samples"]))
+
+    def test_4_objecting_and_what_cannot_be_answered(self):
+        self.assertEqual(self.answer("thin", "有意见")[0], 400)                # says what
+        self.assertEqual(self.answer("thin", "有意见", "反例太少")[0], 200)
+        d = self.get_json("/api/project/tree")
+        self.assertEqual((d["claim_states"]["thin"], d["question_states"]["length"]["status"]), ("有异议", "有异议"))
+        self.assertNotIn("digest", d["answers"]["c:thin"])
+        self.assertEqual(self.answer("thin", None, "嗯")[0], 400)
+        self.assertEqual(self.answer("thin", "成功")[0], 400)
+        self.assertEqual(self.answer("draft", "确认")[0], 404)                 # a draft is not up for confirmation
+        self.assertEqual(self.answer("ghost", "确认")[0], 404)
+        self.assertEqual(self.answer("thin", "确认", "x", override="yes")[0], 400)
