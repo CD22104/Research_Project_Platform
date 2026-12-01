@@ -260,6 +260,42 @@ class Boardrun(unittest.TestCase):
         self.assertEqual(run["run"]["status"], "完成")
         self.assertTrue(run.get("series"))                                      # the curve is read too
 
+    def test_samples_over_the_limit_are_counted_and_said_once(self):
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            with self.run_(kind="eval", max_samples=2) as r:
+                kept = [r.sample(id=i, output="allow") for i in range(5)]
+        self.assertEqual(kept, [True, True, False, False, False])
+        self.assertEqual(record(r.dir)["samples_dropped"], 3)
+        said = [str(x.message) for x in w if "kept the first 2 samples" in str(x.message)]
+        self.assertEqual(len(said), 1)                                          # once, not once per sample
+        self.assertIn("max_samples", said[0])
+        with self.run_(kind="eval") as r2:
+            r2.sample(id=1, output="allow")
+        self.assertNotIn("samples_dropped", record(r2.dir))
+        d = projects.scan_project(os.path.join(self.proj, "board"))
+        self.assertEqual([c for c in d["checks"] if r.id in json.dumps(c, ensure_ascii=False)], [])
+
+    def test_a_proportion_without_its_counts_gets_a_hint(self):
+        H = boardrun.ratio_hint
+        self.assertIn("test_iid: accuracy", H({"test_iid": {"accuracy": 0.6}}, {}))
+        self.assertIn("test_iid: accuracy", H({"test_iid": {"accuracy": 0.6, "correct": 361, "n": 602}}, {}))       # the counts are there but nothing says which they are
+        ratio = {"ratio": {"accuracy": ["correct", "n"]}}
+        self.assertIsNone(H({"test_iid": {"accuracy": 0.6, "correct": 361, "n": 602}}, ratio))
+        self.assertIsNone(H({"test_iid": {"accuracy": 0.6, "correct": 361, "n": 602, "kappa": 0.56}}, ratio))  # one paired proportion: the rest is not asked about
+        self.assertIn("accuracy", H({"test_iid": {"accuracy": 0.6, "n": 602}}, ratio))                               # the numerator is missing
+        self.assertIsNone(H({"test_iid": {"n": 602, "loss": 1.7, "exact": 1.0, "none": 0.0}}, {}))                  # nothing strictly between 0 and 1
+        self.assertIsNone(H({}, None))
+        with open(os.path.join(self.proj, "board", "project.json"), "w") as f:
+            json.dump({"title": "测试项目", "status": "进行中", "display": ratio}, f)
+        for metrics, hinted in (({"accuracy": 0.6}, True), ({"accuracy": 0.6, "correct": 361, "n": 602}, False)):
+            with self.subTest(metrics=metrics), warnings.catch_warnings(record=True) as w:
+                warnings.simplefilter("always")
+                with self.run_(kind="eval") as r:
+                    r.result("test_iid", **metrics)
+                self.assertEqual(any("without their counts" in str(x.message) for x in w), hinted)
+                self.assertEqual(record(r.dir)["status"], "完成")                # a hint, never a refusal
+
     # 7 -----------------------------------------------------------------
     def test_command_line_wrapper_uses_the_exit_code(self):
         def cli(*cmd, rid):

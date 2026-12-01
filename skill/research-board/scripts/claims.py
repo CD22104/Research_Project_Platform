@@ -149,12 +149,20 @@ def _run_table(d):
 
 
 def known_names(setup):
-    """Names from setup.json whose digits are not measurements (a model called "M 5.5")."""
+    """Names from setup.json whose digits are not measurements (a model called "M 5.5"), and the way such a
+    name is shortened in a sentence: its last words ("Claude Sonnet 5.5" is also written "Sonnet 5.5"). A
+    shortened form starts with a word that has a letter and keeps a digit, so a bare "5.5" is never one."""
     out = []
     for key in ("models", "datasets", "methods"):
         for x in _list((setup or {}).get(key)):
             if isinstance(x, dict):
                 out += [x.get(k) for k in ("id", "name", "version") if isinstance(x.get(k), str)]
+    for name in list(out):
+        words = name.split()
+        for i in range(1, len(words)):
+            tail = " ".join(words[i:])
+            if any(ch.isalpha() for ch in words[i]) and any(ch.isdigit() for ch in tail) and tail not in out:
+                out.append(tail)
     return out
 
 
@@ -374,11 +382,12 @@ def claim_states(claims, answers):
 
 
 def one_line(claim):
-    """The card's 一句话结论: its first line of prose."""
+    """The card's 一句话结论: its first line of prose, as plain text for lists and to-dos (the marks of
+    inline code and bold are taken off: nothing renders them there)."""
     for line in _text(((claim.get("sections") or {}).get("一句话结论"))).split("\n"):
         line = line.strip().lstrip("-*").strip()
         if line:
-            return line
+            return re.sub(r"\*\*([^*\n]+)\*\*", r"\1", re.sub(r"`([^`\n]+)`", r"\1", line))
     return ""
 
 

@@ -36,7 +36,7 @@ import threading
 import time
 import warnings
 
-__all__ = ["Run", "find_project", "new_id", "DirtyCode", "NoExpectation", "expectation_problem",
+__all__ = ["Run", "find_project", "new_id", "DirtyCode", "NoExpectation", "expectation_problem", "ratio_hint",
            "RUNNING", "DONE", "FAILED", "INTERRUPTED"]
 
 RUNNING, DONE, FAILED, INTERRUPTED = "运行中", "完成", "失败", "被中断"
@@ -312,6 +312,37 @@ def _number(x):
     return isinstance(x, (int, float)) and not isinstance(x, bool)
 
 
+RATIO_NAMES = 5   # metric names a hint lists
+
+
+def ratio_hint(metrics, display):
+    """A hint for a run that recorded proportions without their counts, or None.
+
+    metrics  run.json metrics: {group: {name: number}}
+    display  project.json display; display.ratio is {proportion: [numerator column, denominator column]}
+    A group is named when it has numbers strictly between 0 and 1 and none of them has both of its
+    display.ratio columns recorded in that group: the console cannot draw a 95% interval for a single run
+    then, and a claim card's chart needs one. One paired proportion in the group is enough to say the author
+    knows the convention; the rest (an agreement score, a latency) are not asked about.
+    """
+    ratio = display.get("ratio") if isinstance(display, dict) else None
+    ratio = ratio if isinstance(ratio, dict) else {}
+    lacking = []
+    for group, vals in (metrics.items() if isinstance(metrics, dict) else []):
+        if not isinstance(vals, dict):
+            continue
+        frac = [k for k, v in vals.items() if isinstance(v, float) and 0 < v < 1]
+        paired = [k for k in frac if isinstance(ratio.get(k), list) and len(ratio[k]) == 2 and all(_number(vals.get(c)) for c in ratio[k])]
+        if frac and not paired:
+            lacking.append((group, frac))
+    if not lacking:
+        return None
+    return ("proportions recorded without their counts (%s). A single run then has no error range in charts, and a "
+            "claim card's chart needs one: also record the numerator and the denominator (e.g. correct=361, n=602) and name "
+            "them in board/project.json display.ratio ({\"accuracy\": [\"correct\", \"n\"]}). Ignore this for numbers that "
+            "are not proportions." % "; ".join("%s: %s%s" % (g, ", ".join(ks[:RATIO_NAMES]), " ..." if len(ks) > RATIO_NAMES else "") for g, ks in lacking))
+
+
 class Run:
     """One training, evaluation or data run, recorded in <project>/board/runs/<id>/.
 
@@ -366,7 +397,7 @@ class Run:
             warnings.warn("boardrun %s: fingerprints not recorded: %s" % (self.id, e), RuntimeWarning)
         if pins:
             self.record["pins"] = pins
-        self.max_samples, self.n_samples = max_samples, 0
+        self.max_samples, self.n_samples, self.n_dropped = max_samples, 0, 0
         self._pending = {"metrics.jsonl": [], "samples.jsonl": []}
         self._dirty, self._warned, self._finished = False, set(), False
         self._lock = threading.RLock()
@@ -398,9 +429,15 @@ class Run:
             self._save()
 
     def sample(self, **row):
-        """One example output (input, output, score ...). Returns False once max_samples were written."""
+        """One example output (input, output, score ...). Returns False once max_samples were written: the
+        rest are not kept (run.json says how many, as samples_dropped). A claim card can only quote samples
+        that were kept, so log the ones a conclusion will need first (every wrong answer, say) or raise max_samples."""
         with self._lock:
             if self.n_samples >= self.max_samples:
+                self.n_dropped += 1
+                self._warn("samples", "kept the first %d samples; later ones are not kept. A claim card can only quote kept "
+                                      "samples: pass Run(max_samples=...) or log the ones a conclusion needs first (e.g. every "
+                                      "wrong answer)" % self.max_samples)
                 return False
             self.n_samples += 1
             self._append("samples.jsonl", row)
@@ -441,6 +478,10 @@ class Run:
             self._finished = True
             self._stop.set()
             self.record.update(status=status, ended=_now())
+            if self.n_dropped:
+                self.record["samples_dropped"] = self.n_dropped
+            if status == DONE:
+                self._hint_ratio()
             if exit_code is not None:
                 self.record["exit_code"] = exit_code
             if error:
@@ -541,6 +582,16 @@ class Run:
             self._warn("fallback", "run record kept at %s; copy it to %s when the shared disk is back" % (path, self.dir))
         except OSError as e:
             self._warn("fallback", "run record could not be saved anywhere: %s" % e)
+
+    def _hint_ratio(self):
+        try:
+            with open(self.project / "board" / "project.json", encoding="utf-8") as f:
+                display = (json.load(f) or {}).get("display")
+            hint = ratio_hint(self.record["metrics"], display)
+        except Exception:   # a hint is never worth failing the end of a run for
+            return
+        if hint:
+            self._warn("ratio", hint)
 
     def _warn(self, key, msg):
         if key not in self._warned:  # once per kind of trouble, not once per step

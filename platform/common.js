@@ -234,7 +234,9 @@ const Board = (() => {
     const whisker = (c, x) => typeof c.lo !== 'number' ? '' : `<path class="pw" d="M${x.toFixed(1)} ${Y(c.lo).toFixed(1)}V${Y(c.hi).toFixed(1)}M${(x - 4).toFixed(1)} ${Y(c.lo).toFixed(1)}h8M${(x - 4).toFixed(1)} ${Y(c.hi).toFixed(1)}h8"/>`;
     const fill = c => c.baseline ? 'class="pbase"' : `style="fill:${seriesColor(c.ci)}"`;
     const dot = (c, x) => `<circle class="pd" ${fill(c)} cx="${x.toFixed(1)}" cy="${Y(c.value).toFixed(1)}" r="5"/>`;
-    const xLabel = (t, x, w) => `<text class="px" x="${x.toFixed(1)}" y="${y0 + 15}" text-anchor="middle"><title>${esc(t)}</title>${esc(fitText(t, w))}</text>`;
+    // tag: "（对照）" under a control group, kept whole when the name has to be cut (a bar of 0 has no colour to tell it by)
+    const xLabel = (t, x, w, tag = '') => `<text class="px${tag ? ' pxbase' : ''}" x="${x.toFixed(1)}" y="${y0 + 15}" text-anchor="middle"><title>${esc(t + tag)}</title>${esc(fitText(t, w - textWidth(tag)) + tag)}</text>`;
+    const baseTag = (cs, x) => { const here = cs.filter(c => c.x === x); return here.length && here.every(c => c.baseline) ? '（对照）' : ''; };
     const numbers = vs => vs.every(v => v !== '' && isFinite(Number(v)));
     function panel(cs) {
       let body = '';
@@ -254,7 +256,7 @@ const Board = (() => {
         const xs = [...new Set(cs.map(c => c.x))], band = (W - L - R) / xs.length, asNum = kind === 'line' && numbers(xs) && xs.length > 1;
         const xa = Math.min(...xs.map(Number)), xb = Math.max(...xs.map(Number));
         const center = x => asNum ? L + 20 + (Number(x) - xa) / (xb - xa) * (W - L - R - 40) : L + band * (xs.indexOf(x) + 0.5);
-        body = xs.map(x => xLabel(x, center(x), asNum ? 60 : band - 6)).join('');
+        body = xs.map(x => xLabel(x, center(x), asNum ? 60 : band - 6, baseTag(cs, x))).join('');
         if (kind === 'line') {
           for (const key of [...new Set(cs.map(c => c.color))]) {
             const pts = cs.filter(c => c.color === key);

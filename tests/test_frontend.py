@@ -805,6 +805,10 @@ def make_tree(root):
     nasty = {"run": "r2", "id": "s9", "role": "支持", "why": "<b>why</b>",
              "record": {"id": "s9", "output": "<img src=x onerror=alert(1)> {{a:2026-11-10-warmup}}"}}
     treefix.add_card(board, "thin", question="length", samples=[nasty])
+    thin = os.path.join(board, "claims", "thin.md")   # its conclusion uses inline code and bold: rendered in the title, plain in lists
+    with open(thin, encoding="utf-8") as f:
+        text = f.read().replace("加预热之后准确率更高。", "加 `warmup` 之后**准确率**更高。")
+    treefix.write(thin, text)
     treefix.write(os.path.join(board, "attempts", "2026-11-11-core.md"),
                   "---\nid: 2026-11-11-core\ntitle: 核心的那次\ntrack: t1\ndate: 2026-11-11\nstatus: 待确认\nproposed: 成功\ncore: true\n---\n"
                   "## 一页纸\n- 想回答：有用吗？\n- 怎么做：跑一次。\n- 预期：有用。\n- 结果：准确率高了 2%。\n- 所以：有用。\n\n"
@@ -944,6 +948,8 @@ class Tree(unittest.TestCase):
         self.assertEqual(marks[0][2], "off（对照组）：0.7900（0.7002–0.8583，95% 区间（按条数算）） · 运行 r1")   # a mark leads to its run and says its number
         self.assertEqual((plot.count('<path class="pbase"'), plot.count('style="fill:var(--s1)"'), plot.count('class="pw"')), (1, 1, 2))   # the control is grey
         self.assertIn("<span><i class=\"pbase\"></i>对照组</span>", plot)
+        labels = re.findall(r'<text class="px[^"]*"[^>]*><title>([^<]*)</title>([^<]*)</text>', plot)
+        self.assertEqual(labels, [("off（对照）", "off（对照）"), ("on", "on")])        # a control of 0 has no bar: the axis says which it is
         table = re.search(r'<table class="mt plott">.*?</table>', c, re.S).group(0)
         rows = [re.sub(r"<[^>]+>", "|", r) for r in re.findall(r"<tr><td>.*?</tr>", table)]
         self.assertIn("0.7900", rows[0])
@@ -967,6 +973,10 @@ class Tree(unittest.TestCase):
         self.assertNotIn("<img src=x", c)
         self.assertIn("对改之前的版本提过意见：样本太少。卡已经改过，请重新看。", t)   # the old objection no longer counts
         self.assertNotIn("已回复", t)
+        self.assertIn("<h2>加 <code>warmup</code> 之后<strong>准确率</strong>更高。 <span", c)   # the title renders the marks
+        self.assertNotIn("`", re.search(r"<h2>.*?</h2>", c, re.S).group(0))
+        self.assertIn('<a href="#/p/tree/tree/c%3Athin">加 warmup 之后准确率更高。</a>', self.m("home"))   # a link cannot render them: plain text
+        self.assertIn("结论「加 warmup 之后准确率更高。」", self.text("todo"))
 
     def test_the_path_on_attempt_and_run_pages(self):
         a = self.m("attempt")

@@ -97,7 +97,21 @@ ONEPAGER = ("想回答", "怎么做", "预期", "结果", "所以")
 ONEPAGER_MAX = 150        # characters of a label's first line ("at most two sentences")
 ONEPAGER_EXTRA_MAX = 300  # characters of extra non-table text under one label
 ONEPAGER_TABLE_ROWS = 10  # table rows allowed under one label (e.g. a small ranking table under 结果)
+REF_LEN = 6               # characters a {{…}} reference counts as: about what the console shows in its place
+_REF = re.compile(r"\{\{[^{}\n]*\}\}")
 _OP_LINE = re.compile(r"^\s*[-*]?\s*\**\s*(%s)\s*\**\s*[:：]\s*\**\s*(.*)$" % "|".join(ONEPAGER))
+
+
+def shown_len(text, spaces=True):
+    """Length of a text as the user reads it: a {{…}} reference counts as REF_LEN characters, not as the
+    60 or so its source takes (the console shows a number or a record's name there). spaces=False leaves
+    whitespace out of the count."""
+    t = text or ""
+    n = len(_REF.findall(t))
+    t = _REF.sub("", t)
+    if not spaces:
+        t = re.sub(r"\s", "", t)
+    return len(t) + n * REF_LEN
 
 
 def parse_onepager(text):
@@ -144,11 +158,11 @@ def onepager_problems(meta, onepager, has_section):
         v = onepager.get(k)
         if not v:
             continue
-        if len(v["text"]) > ONEPAGER_MAX:
-            out.append("「一页纸」的「%s」太长（%d 字，上限 %d）：只写一两句，细节放到下面各节" % (k, len(v["text"]), ONEPAGER_MAX))
+        if shown_len(v["text"]) > ONEPAGER_MAX:
+            out.append("「一页纸」的「%s」太长（%d 字，上限 %d）：只写一两句，细节放到下面各节" % (k, shown_len(v["text"]), ONEPAGER_MAX))
         lines = v["extra"].split("\n") if v["extra"] else []
         rows = [x for x in lines if x.lstrip().startswith("|")]
-        prose = sum(len(x.strip()) for x in lines if not x.lstrip().startswith("|"))
+        prose = sum(shown_len(x.strip()) for x in lines if not x.lstrip().startswith("|"))
         if len(rows) > ONEPAGER_TABLE_ROWS + 2:  # header and separator rows do not count
             out.append("「一页纸」的「%s」下的表格太长（%d 行）：一页纸只放最能说明问题的一小张表" % (k, len(rows)))
         if prose > ONEPAGER_EXTRA_MAX:
@@ -1106,7 +1120,7 @@ def check_project(d, limit=200):
             for sec in BRIEF_SECTIONS:
                 if sec not in have:
                     add(doc["file"], "简报缺「%s」一节" % sec)
-            n = len(re.sub(r"\s", "", doc.get("body") or ""))
+            n = shown_len(doc.get("body") or "", spaces=False)
             if n > BRIEF_MAX:
                 add(doc["file"], "简报有 %d 字，超过 %d 字：只写要紧的，细节放进实验和文档" % (n, BRIEF_MAX))
         if not m.get("kind"):

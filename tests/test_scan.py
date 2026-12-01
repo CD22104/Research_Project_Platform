@@ -291,6 +291,14 @@ class FormatV2(FixtureCase):
         self.assertEqual(P.onepager_problems({"status": "进行中"}, op, True), [])
         long = P_("- 想回答：" + "长" * 151 + "\n- 怎么做：x\n- 预期：y")
         self.assertTrue(any("太长（151 字" in m for m in P.onepager_problems({}, long, True)))
+        # a {{…}} reference counts as what the console shows in its place, not as the 60 characters of its source
+        ref = "{{run:some-long-run-id-2026-12-01/a_test_set_name/a_metric_name_n}}"
+        self.assertEqual(P.shown_len("长" * 100 + ref * 3), 100 + 3 * P.REF_LEN)
+        self.assertEqual(P.shown_len(" 长 长\n" + ref, spaces=False), 2 + P.REF_LEN)
+        cited = P_("- 想回答：" + "长" * 100 + ref * 3 + "\n- 怎么做：x\n- 预期：y\n" + ("细" * 250 + ref * 2))
+        self.assertEqual(P.onepager_problems({}, cited, True), [])
+        many = P_("- 想回答：" + "长" * 140 + ref * 2 + "\n- 怎么做：x\n- 预期：y")
+        self.assertTrue(any("太长（152 字" in m for m in P.onepager_problems({}, many, True)))
         table = P_("- 想回答：q\n- 怎么做：h\n- 预期：e\n" + "\n".join("| %d |" % i for i in range(13)))
         self.assertTrue(any("表格太长" in m for m in P.onepager_problems({}, table, True)))
         # a planned attempt needs no example yet, but still its first three lines

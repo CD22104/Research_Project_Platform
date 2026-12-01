@@ -1600,7 +1600,8 @@ function groupNote(d, gname, n, missing) {
 function runDetail(d, x) {
   const c = ctx(d), rr = x.run || {}, s = x.series, p = placeOfRun(d, x);
   const facts = [['运行编号', runKey(x)], ['类型', rr.kind], ['服务器', rr.server ? rr.server + gpusText(rr) : null], ['开始', B.when(rr.started)], ['结束', B.when(rr.ended)],
-    ['tmux', rr.tmux], ['PID', rr.pid], ['commit', rr.commit], ['续自', rr.resumed_from], ['目录', x.dir]].filter(([, v]) => v != null && v !== '');
+    ['tmux', rr.tmux], ['PID', rr.pid], ['commit', rr.commit], ['续自', rr.resumed_from],
+    ['没留下的样本', rr.samples_dropped ? rr.samples_dropped + ' 条（超过了这次运行的样本上限，结论卡引用不了它们）' : null], ['目录', x.dir]].filter(([, v]) => v != null && v !== '');
   // all test sets this run has numbers for, primary columns
   const groups = B.metricGroups([rr.metrics]).filter(g => g.runs), {ordered} = B.arrangeGroups(groups, c.disp);
   const cols = ui.runAllCols ? [...new Set(ordered.flatMap(g => g.cols))] : [...new Set(ordered.flatMap(g => columnsFor(g, c.disp)))].slice(0, 6);

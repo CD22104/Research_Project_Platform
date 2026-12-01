@@ -61,6 +61,25 @@ class BareNumbers(unittest.TestCase):
         self.assertEqual(C.bare_numbers("Big 5.5 直接判断", known=["Big 5.5"]), [])
         self.assertEqual(C.bare_numbers("Big 5.5 直接判断"), ["5.5"])
 
+    def test_a_known_name_is_also_known_by_its_last_words(self):
+        setup = {"models": [{"id": "m-big", "name": "Acme Big 5.5", "version": "acme-big-5-5（API）"}]}
+        known = C.known_names(setup)
+        self.assertIn("Big 5.5", known)
+        self.assertNotIn("5.5", known)      # a bare number is never a name
+        self.assertNotIn("API）", known)     # nothing to exempt without a digit
+        self.assertEqual(C.bare_numbers("Big 5.5 在测试集上的错放", known), [])
+        self.assertEqual(C.bare_numbers("Acme Big 5.5 的错放", known), [])
+        # measurements next to a name, and after an English word, are still reported
+        self.assertEqual(C.bare_numbers("Big 5.5 的 AUROC 0.91，准确率 5.5%", known), ["0.91", "5.5%"])
+        # a name that setup.json does not have is reported until it is added
+        self.assertEqual(C.bare_numbers("由 Other-6.2 Pro 审查", known), ["6.2"])
+        more = C.known_names({"models": setup["models"] + [{"id": "rev", "name": "Other-6.2 Pro"}]})
+        self.assertEqual(C.bare_numbers("由 Other-6.2 Pro 审查", more), [])
+
+    def test_one_line_is_plain_text(self):
+        card = {"sections": {"一句话结论": "\n- `Big 5.5` 的错放**过半**被质疑。\n第二行"}}
+        self.assertEqual(C.one_line(card), "Big 5.5 的错放过半被质疑。")
+
     def test_run_refs(self):
         self.assertEqual(C.run_refs("a {{run:r1/test/accuracy}} b {{run:r2/loss}} {{a:x}}"),
                          [("r1", "test", "accuracy"), ("r2", None, "loss")])

@@ -10,6 +10,8 @@ const SAMPLE_TONE = {'支持': 'ok', '反例': 'bad', '拿不准': 'todo'};
 const qPill = s => `<span class="pill t-${Q_TONE[s] || 'other'}">${esc(s)}</span>`;
 const cPill = s => `<span class="pill t-${C_TONE[s] || 'other'}">${esc(s)}</span>`;
 const clip = (t, n = 28) => { t = String(t); return t.length > n ? t.slice(0, n - 1) + '…' : t; };
+// a line of a record where it cannot be rendered (inside a link, cut short): without the marks of inline code and bold
+const plainLine = t => String(t).replace(/`([^`\n]+)`/g, '$1').replace(/\*\*([^*\n]+)\*\*/g, '$1');
 const hasTree = d => (d.questions || []).some(q => typeof q.meta.id === 'string');
 
 // per-project lookups for the tree, once per fetched snapshot
@@ -45,7 +47,7 @@ function treeCrumbs(d, at) {
   const T = tree(d), n = d.name, out = [`<a href="${plink(n, 'home')}">${esc((d.project || {}).title || n)}</a>`];
   const via = {q: at.q ? at.q.meta.id : null, c: at.c ? at.c.meta.id : null};
   for (const q of at.q ? T.pathOf(at.q) : []) out.push(`<a href="${plink(n, 'tree', 'q:' + q.meta.id)}">${esc(q.meta.title || q.meta.id)}</a>`);
-  if (at.c) out.push(`<a href="${plink(n, 'tree', 'c:' + at.c.meta.id)}">结论：${esc(clip(T.line(at.c) || at.c.meta.id))}</a>`);
+  if (at.c) out.push(`<a href="${plink(n, 'tree', 'c:' + at.c.meta.id)}">结论：${esc(clip(plainLine(T.line(at.c) || at.c.meta.id)))}</a>`);
   if (at.a) out.push(`<a href="${plink(n, 'flow', 'a:' + attKey(at.a), via)}">${esc(attName(at.a))}</a>`);
   if (at.run) out.push(`<a href="${plink(n, 'runs', runKey(at.run), via)}">运行 ${esc(runKey(at.run))}</a>`);
   return `<div class="crumbs qpath">${out.join(' <span class="small">›</span> ')}</div>`;
@@ -147,7 +149,7 @@ function staleList(d, c, via = {}) {
 // 上次看过之后: what is new since the user last pressed 这些我看过了 (kept in marks.jsonl, so it is the same in every browser)
 function changesCard(d) {
   const T = tree(d), ch = d.changes || {cards_new: [], cards_stale: [], runs_done: []}, n = d.name, c0 = ctx(d);
-  const card = id => { const c = T.cById.get(id); return c ? `<a href="${plink(n, 'tree', 'c:' + id)}">${esc(T.line(c) || id)}</a> ${cPill(T.cstate(id))}` : esc(id); };
+  const card = id => { const c = T.cById.get(id); return c ? `<a href="${plink(n, 'tree', 'c:' + id)}">${esc(plainLine(T.line(c) || id))}</a> ${cPill(T.cstate(id))}` : esc(id); };
   const nRuns = (ch.runs_done || []).reduce((s, [, k]) => s + k, 0);
   const parts = [
     (ch.cards_stale || []).length ? `<div class="chg"><span class="k">过期，待复核</span><ul class="hl">${ch.cards_stale.map(id => `<li>${card(id)}</li>`).join('')}</ul></div>` : '',
@@ -164,7 +166,7 @@ const attRow = (d, a, via) => { const op = a.onepager || {}, k = (op['所以'] |
   return `<div class="xrow"><div class="m1">${B.pill(a.meta.status)} <a href="${plink(d.name, 'flow', 'a:' + attKey(a), via)}"><b>${esc(attName(a))}</b></a></div>
     ${k ? `<div class="m2"><span class="k">${k}</span>${B.inline(op[k].text)}</div>` : ''}</div>`; };
 const cardRow = (d, c) => { const T = tree(d), rv = T.review(c.meta.id), st = T.cstate(c.meta.id);
-  return `<div class="xrow"><div class="m1">${cPill(st)} <a href="${plink(d.name, 'tree', 'c:' + c.meta.id)}"><b>${esc(T.line(c) || c.meta.id)}</b></a>
+  return `<div class="xrow"><div class="m1">${cPill(st)} <a href="${plink(d.name, 'tree', 'c:' + c.meta.id)}"><b>${esc(plainLine(T.line(c) || c.meta.id))}</b></a>
     ${st === '确认' && (c.stale || []).length ? '<span class="pill t-part">过期，待复核</span>' : st === '被取代' || st === '确认' ? '' : reviewPill(rv)}<span class="small">依据 ${listOf(c.meta.evidence).length} 次运行 · 样本 ${(c.samples || []).length} 条</span></div></div>`; };
 
 function questionDetail(d, q) {
@@ -284,9 +286,9 @@ function claimDetail(d, c) {
   const samples = `<div class="sec"><h3>样本原文 <span class="faint">${(c.samples || []).length} 条 · 从运行记录原样抄来，程序逐条核对</span></h3>
     ${(c.samples || []).map(s => sampleBlock(d, c, s)).join('') || '<div class="none">还没有样本（claims/&lt;id&gt;.samples.jsonl：支持、反例、拿不准各至少一条）。</div>'}</div>`;
   return `<div class="detail">${treeCrumbs(d, {q})}
-    <h2>${esc(T.line(c) || id)} ${cPill(st)} ${st === '确认' && (c.stale || []).length ? '<span class="pill t-part">过期，待复核</span>' : st === '被取代' ? '' : reviewPill(rv)}</h2>
-    <div class="dmeta"><span>结论卡</span><span>${esc(c.file)}</span>${by.length ? `<span>已被 ${by.map(x => `<a href="${plink(n, 'tree', 'c:' + x.meta.id)}">${esc(T.line(x) || x.meta.id)}</a>`).join('、')} 取代</span>` : ''}
-      ${olds.length ? `<span>取代了 ${olds.map(x => `<a href="${plink(n, 'tree', 'c:' + x.meta.id)}">${esc(T.line(x) || x.meta.id)}</a>`).join('、')}</span>` : ''}</div>
+    <h2>${B.inline(T.line(c) || id)} ${cPill(st)} ${st === '确认' && (c.stale || []).length ? '<span class="pill t-part">过期，待复核</span>' : st === '被取代' ? '' : reviewPill(rv)}</h2>
+    <div class="dmeta"><span>结论卡</span><span>${esc(c.file)}</span>${by.length ? `<span>已被 ${by.map(x => `<a href="${plink(n, 'tree', 'c:' + x.meta.id)}">${esc(plainLine(T.line(x) || x.meta.id))}</a>`).join('、')} 取代</span>` : ''}
+      ${olds.length ? `<span>取代了 ${olds.map(x => `<a href="${plink(n, 'tree', 'c:' + x.meta.id)}">${esc(plainLine(T.line(x) || x.meta.id))}</a>`).join('、')}</span>` : ''}</div>
     ${outdated}${confirm}${box('依据的比较', '依据的比较')}${box('差多大、有多不确定、和预期对比', '差多大')}
     <div class="sec"><h3>总体图 <span class="faint">从依据的运行实时画 · 点图上的柱或点看对应的运行</span></h3>
       ${(c.charts || []).map(ch => chartBlock(d, ch, via)).join('') || '<div class="none">还没有图表说明。</div>'}
