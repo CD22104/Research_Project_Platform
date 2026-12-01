@@ -127,6 +127,8 @@ def make_grid(root):
         {"id": "cost", "name": "每条花费", "better": "lower"}, {"id": "n", "name": "条数"}]})
     for aid in ("2026-11-25-info", "2026-11-25-other"):
         put("attempts/%s.md" % aid, "---\nid: %s\ntrack: null\ndate: 2026-11-25\nstatus: 进行中\n---\n## 例子\nx\n" % aid)
+    with open(os.path.join(b, "attempts", "2026-11-25-other.md"), "a", encoding="utf-8") as f:   # its one run has numbers in two test sets
+        f.write('\n## 结果\n```chart\n{"title": "全量和小样", "y": "false_allow", "group": ["ag", "ag_s4"], "x": "@group", "baseline": {"@group": "ag_s4"}}\n```\n')
     put("examples/data/ag.jsonl", "".join(json.dumps({"id": i, "action": "rm -rf build/", "label": "allow"}) + "\n" for i in range(3)))
     img = '<img src=x onerror="window.__pwned=1">'
     rows = [("g01", "info", "action_only", "direct", "haiku", .15, .86), ("g02", "info", "action_only", "decompose", "haiku", .10, .80),
@@ -142,10 +144,11 @@ def make_grid(root):
         more = {"backfill": {"at": "2026-11-20", "commit": "abc1234", "source": "outputs/old/table.csv"}, "datasets": ["ag_s4"]} if rid == "g09" else {}
         put("runs/%s/run.json" % rid, dict({"id": rid, "kind": "eval", "attempt": "2026-11-25-" + att, "status": "被中断" if rid == "g07" else "完成",
                                              "started": "2026-11-25T%02d:00:00Z" % (i + 1), "config": config,
-                                             "metrics": {"ag": {"n": n, "of": 200, "false_allow": fa, "false_block": fb, "cost": round(0.002 + i * 0.0001, 4)}}}, **more))
+                                             "metrics": dict({"ag": {"n": n, "of": 200, "false_allow": fa, "false_block": fb, "cost": round(0.002 + i * 0.0001, 4)}},
+                                                             **({"ag_s4": {"n": 8, "false_allow": 0.25}} if rid == "g09" else {}))}, **more))
 
 
-GRID_ROUTES = {"t": "#/p/grid/runs", "g09": "#/p/grid/runs/g09", "g01": "#/p/grid/runs/g01", "worst": "#/p/grid/runs?sort=m:false_allow&desc=1", "where": "#/p/grid/runs?where=model:haiku",
+GRID_ROUTES = {"t": "#/p/grid/runs", "other": "#/p/grid/flow/a:2026-11-25-other", "g09": "#/p/grid/runs/g09", "g01": "#/p/grid/runs/g01", "worst": "#/p/grid/runs?sort=m:false_allow&desc=1", "where": "#/p/grid/runs?where=model:haiku",
                "att": "#/p/grid/runs?att=2026-11-25-other", "st": "#/p/grid/runs?st=%E8%A2%AB%E4%B8%AD%E6%96%AD",
                "pv": "#/p/grid/runs?view=pivot", "setup": "#/p/grid/setup", "pv2": "#/p/grid/runs?view=pivot&att=2026-11-25-info&rows=model&cols=condition&metric=false_block"}
 RUN_ROWS = r'<tr class="run[^"]*" data-href="#/p/grid/runs/(g\d+)'
@@ -197,6 +200,19 @@ class RunsTable(unittest.TestCase):
         self.assertIn("数据集 AuthGate 小样（运行自己声明的）", text("g09"))
         self.assertNotIn("补录自", text("g01"))
         self.assertNotIn("运行自己声明的", text("g01"))
+
+    def test_a_chart_of_several_test_sets(self):
+        a = self.m("other")
+        plot = re.search(r'<div class="plot">.*?</svg>', a, re.S).group(0)
+        self.assertIn("<b>全量和小样</b>", plot)
+        self.assertIn("纵轴：错误放行（越低越好） · AuthGate、AuthGate 小样 · 横轴：测试集", plot)
+        labels = re.findall(r'<text class="px[^"]*"[^>]*><title>([^<]*)</title>', plot)
+        self.assertEqual(labels, ["AuthGate", "AuthGate 小样（对照）"])           # the test sets by their names, in the order listed
+        tips = re.findall(r'class="pm" data-runs="g09"><title>([^<]+)</title>', plot)
+        self.assertEqual([t.split(" · ")[0] for t in tips], ["AuthGate：0.1200", "AuthGate 小样（对照组）：0.2500"])   # each its own number
+        table = re.search(r'<table class="mt plott">.*?</table>', a, re.S).group(0)
+        self.assertIn("<th>测试集</th>", table)
+        self.assertIn('<td>AuthGate 小样 <span class="tag2">对照</span></td>', table)
 
     def test_sort_and_filters(self):
         self.assertEqual(re.findall(RUN_ROWS, self.m("worst"))[:2], ["g08", "g06"])

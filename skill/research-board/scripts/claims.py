@@ -216,7 +216,7 @@ def claim_stale(claim, d):
     cited = {}
     for rid, group, metric in run_refs(claim.get("body") or ""):
         cited.setdefault(rid, []).append((group, metric))
-    drawn = [(ch.get("group"), ch.get("y")) for ch in _list(claim.get("charts")) if ch.get("y")]
+    drawn = [(g, ch.get("y")) for ch in _list(claim.get("charts")) if ch.get("y") for g in (_list(ch.get("groups")) or [ch.get("group")])]
     sig = lambda r: tuple(charts.text_of(charts.flat((r.get("run") or {}).get("config")).get(k)) for k in keys)
     for e in evidence:
         E = runs[e]

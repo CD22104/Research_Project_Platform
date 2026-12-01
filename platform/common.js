@@ -211,9 +211,10 @@ const Board = (() => {
   const fitText = (t, w) => { t = String(t); if (textWidth(t) <= w) return t; let out = ''; for (const ch of t) { if (textWidth(out + ch + '…') > w) break; out += ch; } return out + '…'; };
   const rangeText = c => typeof c.lo !== 'number' || typeof c.hi !== 'number' ? '' : `${num(c.lo)}–${num(c.hi)}`;
   const rangeKind = c => c.err === 'runs' ? `${c.n} 次运行的最低到最高` : c.err === 'binomial' ? '95% 区间（按条数算）' : '';
-  // o: {name: {x, y, color, facet, group, xm, better}, href: cell -> url | null, runHref: run id -> url | null}
+  // o: {name: {x, y, color, facet, group, xm, better}, href: cell -> url | null, runHref: run id -> url | null,
+  //     label: (axis key, value) -> text shown for it (a test set's name for its id)}
   function plot(chart, o = {}) {
-    const name = o.name || {}, href = o.href || (() => null), runHref = o.runHref || (() => null);
+    const name = o.name || {}, href = o.href || (() => null), runHref = o.runHref || (() => null), lab = (k, v) => o.label && v != null ? o.label(k, v) : v;
     const cells = chart.cells || [], series = chart.series || [], probs = (chart.problems || []).map(esc).join('；');
     if (!cells.length && !series.length) return `<div class="plot"><div class="none">画不出来：${probs || '没有可画的数'}</div></div>`;
     const kind = series.length ? 'steps' : chart.type === 'line' || chart.type === 'scatter' ? chart.type : 'bar';
@@ -228,7 +229,7 @@ const Board = (() => {
     const Y = v => T + (y0 - T) * (1 - (v - lo) / (hi - lo));
     const grid = ticks.map(t => `<line class="pg${t === 0 ? ' zero' : ''}" x1="${L}" x2="${W - R}" y1="${Y(t).toFixed(1)}" y2="${Y(t).toFixed(1)}"/>` +
       `<text class="pt" x="${L - 6}" y="${(Y(t) + 4).toFixed(1)}" text-anchor="end">${short(t)}</text>`).join('');
-    const tip = c => `${c.facet != null ? c.facet + ' · ' : ''}${c.x}${c.color != null ? ' · ' + c.color : ''}${c.baseline ? '（对照组）' : ''}：${num(c.value)}` +
+    const tip = c => `${c.facet != null ? lab(chart.facet, c.facet) + ' · ' : ''}${lab(chart.x, c.x)}${c.color != null ? ' · ' + lab(chart.color, c.color) : ''}${c.baseline ? '（对照组）' : ''}：${num(c.value)}` +
       `${rangeText(c) ? `（${rangeText(c)}，${rangeKind(c)}）` : ''} · 运行 ${c.runs.join('、')}`;
     const link = (c, inner) => { const h = href(c); return `<a${h ? ` href="${esc(h)}"` : ''} class="pm" data-runs="${esc(c.runs.join(','))}"><title>${esc(tip(c))}</title>${inner}</a>`; };
     const whisker = (c, x) => typeof c.lo !== 'number' ? '' : `<path class="pw" d="M${x.toFixed(1)} ${Y(c.lo).toFixed(1)}V${Y(c.hi).toFixed(1)}M${(x - 4).toFixed(1)} ${Y(c.lo).toFixed(1)}h8M${(x - 4).toFixed(1)} ${Y(c.hi).toFixed(1)}h8"/>`;
@@ -251,12 +252,12 @@ const Board = (() => {
         const X = v => L + (v - a) / (b - a) * (W - L - R);
         body = tx.map(t => `<text class="px" x="${X(t).toFixed(1)}" y="${y0 + 15}" text-anchor="middle">${short(t)}</text>`).join('') +
           cs.map(c => link(c, `<circle class="phit" cx="${X(c.xv).toFixed(1)}" cy="${Y(c.value).toFixed(1)}" r="12"/>` + whisker(c, X(c.xv)) + dot(c, X(c.xv)) +
-            (cs.length <= 8 && chart.x ? `<text class="pl" x="${(X(c.xv) + 10).toFixed(1)}" y="${(Y(c.value) + 4).toFixed(1)}">${esc(fitText(c.x, 110))}</text>` : ''))).join('');
+            (cs.length <= 8 && chart.x ? `<text class="pl" x="${(X(c.xv) + 10).toFixed(1)}" y="${(Y(c.value) + 4).toFixed(1)}">${esc(fitText(lab(chart.x, c.x), 110))}</text>` : ''))).join('');
       } else {
         const xs = [...new Set(cs.map(c => c.x))], band = (W - L - R) / xs.length, asNum = kind === 'line' && numbers(xs) && xs.length > 1;
         const xa = Math.min(...xs.map(Number)), xb = Math.max(...xs.map(Number));
         const center = x => asNum ? L + 20 + (Number(x) - xa) / (xb - xa) * (W - L - R - 40) : L + band * (xs.indexOf(x) + 0.5);
-        body = xs.map(x => xLabel(x, center(x), asNum ? 60 : band - 6, baseTag(cs, x))).join('');
+        body = xs.map(x => xLabel(lab(chart.x, x), center(x), asNum ? 60 : band - 6, baseTag(cs, x))).join('');
         if (kind === 'line') {
           for (const key of [...new Set(cs.map(c => c.color))]) {
             const pts = cs.filter(c => c.color === key);
@@ -274,7 +275,7 @@ const Board = (() => {
       return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(chart.title || name.y || '')}">${grid}${body}</svg>`;
     }
     const colors = kind === 'steps' ? series.map(x => [x.label, x.ci]) : (chart.colors || []).map(v => [v, (cells.find(c => c.color === v) || {ci: SERIES_COLORS}).ci]);
-    const legend = [...(colors.length > 1 || (kind === 'steps' && colors.length) ? colors.slice(0, 12).map(([v, ci]) => `<span><i style="background:${seriesColor(ci)}"></i>${esc(v)}</span>`) : []),
+    const legend = [...(colors.length > 1 || (kind === 'steps' && colors.length) ? colors.slice(0, 12).map(([v, ci]) => `<span><i style="background:${seriesColor(ci)}"></i>${esc(kind === 'steps' ? v : lab(chart.color, v))}</span>`) : []),
       ...(cells.some(c => c.baseline) ? ['<span><i class="pbase"></i>对照组</span>'] : []),
       ...[...new Set(cells.map(rangeKind).filter(Boolean))].map(t => `<span><i class="pwk"></i>竖线：${t}</span>`)];
     const axes = [name.y ? `纵轴：${esc(name.y)}${name.better ? `（${esc(name.better)}）` : ''}` : '', name.group ? esc(name.group) : '',
@@ -282,18 +283,18 @@ const Board = (() => {
       name.color && colors.length > 1 ? `颜色：${esc(name.color)}` : ''].filter(Boolean).join(' · ');
     return `<div class="plot">${chart.title ? `<div class="ph"><b>${esc(chart.title)}</b></div>` : ''}<div class="small">${axes}</div>
       ${legend.length ? `<div class="plegend">${legend.join('')}</div>` : ''}
-      <div class="pfacets">${facets.map(f => `<div class="pf">${facets.length > 1 ? `<div class="small">${esc(name.facet || '')}：${esc(f)}</div>` : ''}${panel(series.length ? [] : cells.filter(c => c.facet === f))}</div>`).join('')}</div>
+      <div class="pfacets">${facets.map(f => `<div class="pf">${facets.length > 1 ? `<div class="small">${esc(name.facet || '')}：${esc(lab(chart.facet, f))}</div>` : ''}${panel(series.length ? [] : cells.filter(c => c.facet === f))}</div>`).join('')}</div>
       ${probs ? `<div class="small pwarn">${probs}</div>` : ''}</div>`;
   }
   // the numbers of a chart as a table: a row per cell, in the order drawn
   function plotTable(chart, o = {}) {
-    const name = o.name || {}, runHref = o.runHref || (() => null), cells = chart.cells || [];
+    const name = o.name || {}, runHref = o.runHref || (() => null), cells = chart.cells || [], lab = (k, v) => o.label && v != null ? o.label(k, v) : v;
     if (!cells.length) return '';
     const facet = cells.some(c => c.facet != null), color = cells.some(c => c.color != null), xm = chart.type === 'scatter';
     const runs = c => c.runs.slice(0, 4).map(id => { const h = runHref(id); return h ? `<a href="${esc(h)}">${esc(id)}</a>` : esc(id); }).join('、') + (c.runs.length > 4 ? ` 等 ${c.runs.length} 次` : '');
     return `<div class="scroll"><table class="mt plott"><tr>${facet ? `<th>${esc(name.facet || '分面')}</th>` : ''}<th>${esc(name.x || '运行')}</th>${color ? `<th>${esc(name.color || '分组')}</th>` : ''}` +
       `${xm ? `<th>${esc(name.xm || '横轴')}</th>` : ''}<th>${esc(name.y || '值')}</th><th>范围</th><th>运行</th></tr>` +
-      cells.map(c => `<tr>${facet ? `<td>${esc(c.facet)}</td>` : ''}<td>${esc(c.x)}${c.baseline ? ' <span class="tag2">对照</span>' : ''}</td>${color ? `<td>${esc(c.color)}</td>` : ''}` +
+      cells.map(c => `<tr>${facet ? `<td>${esc(lab(chart.facet, c.facet))}</td>` : ''}<td>${esc(lab(chart.x, c.x))}${c.baseline ? ' <span class="tag2">对照</span>' : ''}</td>${color ? `<td>${esc(lab(chart.color, c.color))}</td>` : ''}` +
         `${xm ? `<td class="num">${num(c.xv)}</td>` : ''}<td class="num">${num(c.value)}</td><td>${rangeText(c) ? `${rangeText(c)} <span class="small">${rangeKind(c)}</span>` : '<span class="small">没有</span>'}</td>` +
         `<td>${runs(c)}</td></tr>`).join('') + '</table></div>';
   }

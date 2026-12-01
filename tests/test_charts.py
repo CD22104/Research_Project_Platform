@@ -119,6 +119,42 @@ class Data(unittest.TestCase):
         self.assertEqual(G.rule_problems(c), [])                                              # a curve is not a comparison
         self.assertIn("metrics.jsonl 里没有", G.chart_data({"type": "line", "x": "step", "y": "acc"}, runs)["problems"][0])
 
+    def test_several_test_sets_side_by_side(self):
+        def two(rid, config, **groups):   # a run with numbers in more than one test set
+            r = run(rid, config)
+            r["run"]["metrics"] = groups
+            return r
+        wrong = two("audit-wrong", {"arm": "x"}, wrong={"share": 0.5, "k": 21, "n": 42})
+        right = two("audit-right", {"arm": "x"}, right={"share": 0.02, "k": 1, "n": 50})
+        d = {"project": {"display": {"ratio": {"share": ["k", "n"]}}}}
+        spec = {"y": "share", "group": ["wrong", "right"], "x": "@group", "baseline": {"@group": "right"}}
+        c = G.chart_data(spec, [right, wrong], d)
+        self.assertEqual(c["problems"], [])
+        self.assertEqual((c["group"], c["groups"]), ("wrong", ["wrong", "right"]))
+        self.assertEqual(cells(c), [("wrong", None, 0.5, "binomial", 1, False), ("right", None, 0.02, "binomial", 1, True)])   # in the order listed
+        self.assertEqual([x["group"] for x in c["cells"]], ["wrong", "right"])
+        self.assertEqual([round(x["hi"], 3) for x in c["cells"]], [0.645, 0.105])   # each from the counts of its own test set
+        self.assertEqual(G.rule_problems(c), [])
+        # one run with numbers in both test sets: as colour, next to a setting on the x axis
+        both = [two("m1", {"model": "a"}, dev={"share": 0.4, "k": 4, "n": 10}, test={"share": 0.6, "k": 6, "n": 10}),
+                two("m2", {"model": "b"}, dev={"share": 0.5, "k": 5, "n": 10}, test={"share": 0.7, "k": 7, "n": 10})]
+        c = G.chart_data({"y": "share", "group": ["dev", "test"], "x": "model", "color": "@group", "baseline": {"model": "a"}}, both, d)
+        self.assertEqual([(x["x"], x["color"], x["value"], x["ci"], x["baseline"]) for x in c["cells"]],
+                         [("a", "dev", 0.4, 0, True), ("a", "test", 0.6, 1, True), ("b", "dev", 0.5, 0, False), ("b", "test", 0.7, 1, False)])
+        self.assertEqual(c["colors"], ["dev", "test"])
+        only = G.chart_data({"y": "share", "group": ["dev", "test"], "x": "@group", "color": "model", "where": {"@group": "test"}}, both, d)
+        self.assertEqual([(x["x"], x["color"]) for x in only["cells"]], [("test", "a"), ("test", "b")])
+        # several test sets and nothing that tells them apart: not drawn, never averaged into one cell
+        mixed = G.chart_data({"y": "share", "group": ["dev", "test"], "x": "model"}, both, d)
+        self.assertEqual(mixed["cells"], [])
+        self.assertIn("@group", mixed["problems"][0])
+        for bad in ([], ["dev", ""], ["dev", "dev"], ["dev", 3]):
+            self.assertIn("group 要写一个测试集的名字", " | ".join(G.chart_data({"y": "share", "group": bad, "x": "@group"}, both, d)["problems"]), bad)
+        # one test set, written as before or as a list of one: the same chart
+        one = G.chart_data({"y": "share", "group": "dev", "x": "model"}, both, d)
+        self.assertEqual(G.chart_data({"y": "share", "group": ["dev"], "x": "model"}, both, d), one)
+        self.assertEqual(([x["group"] for x in one["cells"]], one["groups"]), (["dev", "dev"], ["dev"]))
+
     def test_badly_written_descriptions_do_not_raise(self):
         runs = seeds("base", [0.7, 0.8])
         for spec, part in (({"_error": "坏了"}, "坏了"), ("x", "JSON 对象"), ({}, "没写 y"), ({"y": "f1"}, "没有可画的数"),

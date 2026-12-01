@@ -11,6 +11,10 @@ written description (the result carries "problems" instead).
      "x": "warmup", "color": "model", "facet": "dataset", "where": {"model": ["a", "b"]},
      "baseline": {"warmup": "off"}, "error": "auto"}
 
+group     the test set (the first-level key of the runs' metrics) the numbers are read from; a list of test sets
+          puts the same metric of several side by side, and then "@group" stands for "which test set" wherever a
+          config key goes: as x, color or facet, and in where and baseline. Each value keeps the range of its own
+          test set
 type      bar (default): one bar per x value and colour; line: y against a numeric setting, or against the
           training step with "x": "step" (one line per run, from metrics.jsonl); scatter: "x_metric"
           against y, one point per x value and colour
@@ -30,6 +34,7 @@ SPEC_KEYS = ("title", "type", "group", "y", "x", "x_metric", "color", "facet", "
 MAX_COLORS = 8          # series colours the console has; more values than this do not get a colour of their own
 MAX_STEP_POINTS = 200   # points kept per run of a step curve
 MAX_CHARTS = 6          # charts read from one record
+GROUP_KEY = "@group"    # where a config key goes, this stands for the test set a number comes from
 _BLOCK = re.compile(r"^```chart[ \t]*\n(.*?)^```[ \t]*$", re.S | re.M)
 
 
@@ -90,14 +95,19 @@ def usable(r):
     return run.get("status") == "完成" and run.get("kind") != "smoke"
 
 
-def matches(r, where):
-    """Whether a run's config has the values of a where (a value or a list of values per key; compared as text)."""
+def matches(r, where, group=None):
+    """Whether a run's config has the values of a where (a value or a list of values per key; compared as text).
+    "@group" in a where is about the test set a number comes from: it is compared with `group`, and passed
+    over when no group is given (choosing runs, before any number is read)."""
     if not isinstance(where, dict) or not where:
         return False
     cfg = flat((r.get("run") or {}).get("config"))
     for k, want in where.items():
-        wants = want if isinstance(want, list) else [want]
-        if text_of(cfg.get(k)) not in [text_of(w) for w in wants]:
+        wants = [text_of(w) for w in (want if isinstance(want, list) else [want])]
+        if k == GROUP_KEY:
+            if group is not None and group not in wants:
+                return False
+        elif text_of(cfg.get(k)) not in wants:
             return False
     return True
 
@@ -155,14 +165,16 @@ def chart_data(spec, runs, d=None):
     runs  the scanned runs the chart may use (a card's evidence, an attempt's runs); unfinished runs and
           smoke tests among them are left out
     d     the scanned project: display (ratio, default_group), setup (metric names) and all its runs (colour order)
-    -> {"type", "title", "group", "x", "y", "color", "facet", "x_metric", "better",
-        "cells": [{"x", "color", "facet", "value", "lo", "hi", "err", "n", "runs", "baseline", "ci", "xv"}],
+    -> {"type", "title", "group", "groups", "x", "y", "color", "facet", "x_metric", "better",
+        "cells": [{"x", "color", "facet", "group", "value", "lo", "hi", "err", "n", "runs", "baseline", "ci", "xv"}],
         "series": [{"run", "label", "color", "ci", "points": [[step, value]]}]   (step curves only),
         "colors": [value, ...], "has_error", "has_baseline", "problems": [text]}
     err is "runs" (lowest to highest of n runs), "binomial" (one run, 95% interval) or None.
+    groups is the test sets read (one, unless the description lists several); group is the first of them. On
+    an axis that is "@group" a cell's value is the test set's id, and the cell's "group" says it in any case.
     """
     d = d or {}
-    out = {"type": "bar", "title": "", "group": None, "x": None, "y": None, "color": None, "facet": None, "x_metric": None,
+    out = {"type": "bar", "title": "", "group": None, "groups": [], "x": None, "y": None, "color": None, "facet": None, "x_metric": None,
            "better": None, "cells": [], "series": [], "colors": [], "has_error": False, "has_baseline": False, "problems": []}
     bad = out["problems"]
     if not isinstance(spec, dict) or spec.get("_error"):
@@ -191,7 +203,7 @@ def chart_data(spec, runs, d=None):
             bad.append("where 要写成 {设置: 值}")
         else:
             runs = [r for r in runs if matches(r, where)]
-    order = color_order(color, d.get("runs") or runs, d.get("setup")) if color else []
+    order = color_order(color, d.get("runs") or runs, d.get("setup")) if color and color != GROUP_KEY else []
     ci = lambda v: min(order.index(v), MAX_COLORS) if v in order else MAX_COLORS
 
     if kind == "line" and x == "step":   # training curves: one line per run, no cells
@@ -211,8 +223,20 @@ def chart_data(spec, runs, d=None):
 
     disp = _display(d)
     groups = _groups(runs, y)
-    group = key("group") or (disp.get("default_group") if disp.get("default_group") in groups else None) or (groups[0] if groups else None)
-    out["group"] = group
+    if isinstance(spec.get("group"), list):   # several test sets side by side
+        wanted = list(dict.fromkeys(g for g in spec["group"] if isinstance(g, str) and g))
+        if not wanted or len(wanted) != len(spec["group"]):
+            bad.append("group 要写一个测试集的名字，或者几个名字的列表（不能有空的或重复的）")
+    else:
+        wanted = [key("group") or (disp.get("default_group") if disp.get("default_group") in groups else None) or (groups[0] if groups else None)]
+    group = wanted[0] if wanted else None
+    out.update(group=group, groups=[g for g in wanted if g])
+    if len(wanted) > 1 and GROUP_KEY not in (x, color, facet):
+        bad.append("group 写了 %d 个测试集，但 x、color、facet 里没有 \"@group\"：不同测试集的数不能平均进同一格，"
+                   "把其中一个写成 \"@group\"" % len(wanted))
+        return out
+    if color == GROUP_KEY:
+        order = list(wanted)
     if kind == "scatter" and not xm:
         bad.append("散点图要写 x_metric（横轴的指标）")
     if kind == "line" and not x:
@@ -226,29 +250,35 @@ def chart_data(spec, runs, d=None):
 
     cells = {}
     for r in runs:
-        v = _metric(r, group, y)
-        if v is None or (kind == "scatter" and xm and _metric(r, group, xm) is None):   # a point needs both of its numbers
-            continue
         cfg = flat((r.get("run") or {}).get("config"))
-        k = (text_of(cfg.get(facet)) if facet else None, text_of(cfg.get(x)) if x else run_id(r), text_of(cfg.get(color)) if color else None)
-        cells.setdefault(k, []).append((r, v))
+        of = lambda k, g: g if k == GROUP_KEY else text_of(cfg.get(k))
+        for g in wanted:
+            v = _metric(r, g, y)
+            if v is None or (kind == "scatter" and xm and _metric(r, g, xm) is None):   # a point needs both of its numbers
+                continue
+            if isinstance(where, dict) and where and not matches(r, where, g):          # a where on "@group" leaves test sets out
+                continue
+            k = (of(facet, g) if facet else None, of(x, g) if x else run_id(r), of(color, g) if color else None)
+            cells.setdefault(k, []).append((r, v, g))
     if not cells:
-        bad.append("没有可画的数：选中的运行里找不到「%s」%s" % (y, ("（测试集 %s）" % group) if group else ""))
+        bad.append("没有可画的数：选中的运行里找不到「%s」%s" % (y, ("（测试集 %s）" % "、".join(g for g in wanted if g)) if group else ""))
         return out
     xs = _ordered(list(dict.fromkeys(k[1] for k in cells)))
+    if x == GROUP_KEY:
+        xs = [g for g in wanted if g in xs]   # in the order the description lists them
     for (fv, xv, cv), items in sorted(cells.items(), key=lambda kv: (str(kv[0][0]), xs.index(kv[0][1]), ci(kv[0][2]) if color else 0)):
-        vals = [v for _, v in items]
-        cell = {"x": xv, "color": cv, "facet": fv, "value": sum(vals) / len(vals), "lo": None, "hi": None, "err": None, "n": len(vals),
-                "runs": [run_id(r) for r, _ in items], "baseline": bool(base) and all(matches(r, base) for r, _ in items),
+        vals = [v for _, v, _ in items]
+        cell = {"x": xv, "color": cv, "facet": fv, "group": items[0][2], "value": sum(vals) / len(vals), "lo": None, "hi": None, "err": None,
+                "n": len(vals), "runs": [run_id(r) for r, _, _ in items], "baseline": bool(base) and all(matches(r, base, g) for r, _, g in items),
                 "ci": ci(cv) if color else 0, "xv": None}
         if len(vals) >= 2:
             cell.update(lo=min(vals), hi=max(vals), err="runs")
         elif ratio:
-            w = wilson(_metric(items[0][0], group, ratio[0]), _metric(items[0][0], group, ratio[1]))
+            w = wilson(_metric(items[0][0], items[0][2], ratio[0]), _metric(items[0][0], items[0][2], ratio[1]))
             if w:
                 cell.update(lo=w[0], hi=w[1], err="binomial")
         if xm:
-            xvals = [_metric(r, group, xm) for r, _ in items]
+            xvals = [_metric(r, g, xm) for r, _, g in items]
             xvals = [v for v in xvals if v is not None]
             cell["xv"] = sum(xvals) / len(xvals) if xvals else None
         out["cells"].append(cell)

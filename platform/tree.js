@@ -70,12 +70,14 @@ function treePathFor(d, {attempt = null, run = null}) {
 // a chart of a card or an attempt (chart_data from the scan) with what the page knows: names, and where a mark leads.
 // A mark with one run goes to that run; with several, to the runs table filtered to them.
 function chartOpts(d, ch, via = {}) {
-  const c = ctx(d);
-  return {name: {x: ch.x, y: ch.y ? c.metricName(ch.y) : '', color: ch.color, facet: ch.facet, group: ch.group ? c.groupName(ch.group) : '',
+  const c = ctx(d), GROUP = '@group', axis = k => k === GROUP ? '测试集' : k;   // "@group": the test set a number comes from, where a setting usually goes
+  const groups = (ch.groups && ch.groups.length ? ch.groups : [ch.group]).filter(Boolean);
+  return {name: {x: axis(ch.x), y: ch.y ? c.metricName(ch.y) : '', color: axis(ch.color), facet: axis(ch.facet), group: groups.map(g => c.groupName(g)).join('、'),
       xm: ch.x_metric ? c.metricName(ch.x_metric) : null, better: BETTER[ch.better] || ''},
+    label: (k, v) => k === GROUP ? c.groupName(v) : v,
     runHref: id => c.runById.get(id) ? plink(d.name, 'runs', id, via) : null,
     href: cell => cell.runs.length === 1 ? plink(d.name, 'runs', cell.runs[0], via)
-      : plink(d.name, 'runs', null, {where: whereText([[ch.x, cell.x], [ch.color, cell.color], [ch.facet, cell.facet]].filter(([k, v]) => k && v != null && v !== '（没写）')), g: ch.group, ...via})};
+      : plink(d.name, 'runs', null, {where: whereText([[ch.x, cell.x], [ch.color, cell.color], [ch.facet, cell.facet]].filter(([k, v]) => k && k !== GROUP && v != null && v !== '（没写）')), g: cell.group || ch.group, ...via})};
 }
 const chartBlock = (d, ch, via) => B.plot(ch, chartOpts(d, ch, via));
 const chartTable = (d, ch, via) => B.plotTable(ch, chartOpts(d, ch, via));
