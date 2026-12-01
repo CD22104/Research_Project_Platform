@@ -254,13 +254,28 @@ def _path_sha(base, rel, cache):
     return h.hexdigest()
 
 
-def fingerprints(project, code=None, state_dir=None):
-    """What the run's numbers depend on besides the commit, as fingerprints the console compares later:
-    {"data": {dataset id: sha256 | None}, "metric_code": sha256 | None}, or {} when board/setup.json names nothing.
+def _dataset_named(dataset_id, named):
+    """The setup.json dataset a run means by an id: the one with that id, or one whose id is a numbered
+    pattern that covers it ("val_sub{n}" for "val_sub3"); None if there is none."""
+    for d in named:
+        if d["id"] == dataset_id:
+            return d
+    for d in named:
+        if "{n}" in d["id"] and re.fullmatch(re.escape(d["id"]).replace(re.escape("{n}"), r"\d+"), dataset_id):
+            return d
+    return None
 
-    setup.json: a dataset's "path" (a file or a directory, or a list of them; relative to the project) and
-    "metric_code" (the files that compute the metrics; relative to the code directory). A path that
-    cannot be read gives None. Never raises: a run is not stopped for this.
+
+def fingerprints(project, code=None, state_dir=None, only=None):
+    """What the run's numbers depend on besides the commit, as fingerprints the console compares later:
+    {"data": {dataset id: sha256 | None}, "metric_code": sha256 | None}, or {} when there is nothing to pin.
+
+    setup.json: a dataset's "path" (a file or a directory, or a list of them; relative to the project, or
+    absolute) and "metric_code" (the files that compute the metrics; relative to the code directory). A path
+    that cannot be read gives None. Never raises: a run is not stopped for this.
+    only  the dataset ids this run uses (Run(datasets=...)): just these are read and recorded, under the ids
+          given; one that setup.json does not name, or names without a path, gives None. Without it, every
+          dataset that names a path is.
     """
     try:
         with open(os.path.join(str(project), "board", "setup.json"), encoding="utf-8") as f:
@@ -271,7 +286,11 @@ def fingerprints(project, code=None, state_dir=None):
         return {}
     paths = lambda v: [x for x in (v if isinstance(v, list) else [v]) if isinstance(x, str) and x.strip()]
     named = [d for d in setup.get("datasets") or [] if isinstance(d, dict) and isinstance(d.get("id"), str) and paths(d.get("path"))]
-    if not named and not paths(setup.get("metric_code")):
+    if only is not None:
+        wanted = [(i, _dataset_named(i, named)) for i in dict.fromkeys(only)]
+    else:
+        wanted = [(d["id"], d) for d in named]
+    if not wanted and not paths(setup.get("metric_code")):
         return {}   # nothing to pin: nothing is read and nothing is remembered
     state = pathlib.Path(state_dir or os.path.expanduser("~/.local/state/research-board/pins"))
     memo = state / (hashlib.sha256(str(project).encode()).hexdigest()[:16] + ".json")
@@ -292,16 +311,16 @@ def fingerprints(project, code=None, state_dir=None):
         return shas[0] if len(shas) == 1 else hashlib.sha256("\n".join(shas).encode()).hexdigest()
 
     out = {}
-    data = {d["id"]: combined(project, paths(d["path"])) for d in named}
+    data = {i: combined(project, paths(d["path"])) if d else None for i, d in wanted}
     if data:
         out["data"] = data
     if paths(setup.get("metric_code")):
         out["metric_code"] = combined(code or project, paths(setup["metric_code"]))
-    try:   # keep only what this call used, so the memo does not grow
+    try:   # keep only what this call used, so the memo does not grow; a call for some of the datasets keeps the rest
         used = cache.pop("__used__")
         state.mkdir(parents=True, exist_ok=True)
         tmp = memo.with_suffix(".tmp.%d" % os.getpid())
-        tmp.write_text(json.dumps({k: v for k, v in cache.items() if k in used}), encoding="utf-8")
+        tmp.write_text(json.dumps({k: v for k, v in cache.items() if only is not None or k in used}), encoding="utf-8")
         os.replace(tmp, memo)
     except OSError:
         pass
@@ -310,6 +329,43 @@ def fingerprints(project, code=None, state_dir=None):
 
 def _number(x):
     return isinstance(x, (int, float)) and not isinstance(x, bool)
+
+
+BACKFILL_KEYS = ("at", "commit", "source", "note")
+_BACKFILL_AT = re.compile(r"^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}:\d{2}Z)?$")
+
+
+def check_backfill(backfill, now=None):
+    """A run that re-records work done earlier says so: {"at": when the work was done (a date, or a UTC time
+    like run.json's started), "commit": the code it was done with, "source": where its output is, "note"}.
+    Only "at" is required. -> the dict to record (None for None); ValueError on anything else, so a wrong one
+    is refused before the run starts."""
+    if backfill is None:
+        return None
+    if not isinstance(backfill, dict):
+        raise ValueError("backfill must be a dict like {'at': '2026-11-25', 'commit': ..., 'source': ...}")
+    unknown = [k for k in backfill if k not in BACKFILL_KEYS]
+    if unknown:
+        raise ValueError("backfill has unknown keys %s (it takes %s)" % (", ".join(map(str, unknown)), ", ".join(BACKFILL_KEYS)))
+    at = backfill.get("at")
+    if not (isinstance(at, str) and _BACKFILL_AT.match(at)):
+        raise ValueError("backfill needs 'at': when the work was really done, as YYYY-MM-DD or YYYY-MM-DDTHH:MM:SSZ (UTC)")
+    try:
+        datetime.datetime.strptime(at[:10], "%Y-%m-%d")
+        if len(at) > 10:
+            datetime.datetime.strptime(at, "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        raise ValueError("backfill 'at' is not a real date or time: %r" % at)
+    if at > (now or _now()):
+        raise ValueError("backfill 'at' is in the future: %r" % at)
+    out = {"at": at}
+    for k in BACKFILL_KEYS[1:]:
+        v = backfill.get(k)
+        if v is not None:
+            if not (isinstance(v, str) and v.strip()):
+                raise ValueError("backfill %r must be a non-empty string or left out" % k)
+            out[k] = v.strip()
+    return out
 
 
 RATIO_NAMES = 5   # metric names a hint lists
@@ -355,10 +411,17 @@ class Run:
     task          the task card (board/tasks/<id>.md) this run belongs to, or None
     allow_dirty   start even if the code has uncommitted changes or no commit (debugging only)
     heartbeat_s   seconds between touches of runs/<id>/heartbeat (0 turns the heartbeat off)
+    datasets      ids of the setup.json datasets this run uses: only these are fingerprinted, and a claim card
+                  that rests on the run goes out of date when one of these changes. Without it every dataset
+                  with a path is fingerprinted and the names of the run's metric groups say which it used
+    backfill      for a run that re-records work done earlier (an analysis that only lived in a document):
+                  {"at": when it was really done, "commit": ..., "source": ..., "note": ...}; see check_backfill.
+                  started and commit stay what they are: when and with what code this record was made
     """
 
     def __init__(self, attempt, kind="eval", config=None, resumed_from=None, run_id=None, project_dir=None,
-                 max_samples=MAX_SAMPLES, task=None, allow_dirty=False, heartbeat_s=HEARTBEAT_S, pins_dir=None):
+                 max_samples=MAX_SAMPLES, task=None, allow_dirty=False, heartbeat_s=HEARTBEAT_S, pins_dir=None,
+                 datasets=None, backfill=None):
         if attempt is not None and not (isinstance(attempt, str) and attempt):
             raise ValueError("attempt must be an attempt id or None")
         if not (isinstance(kind, str) and kind):
@@ -367,6 +430,9 @@ class Run:
             raise TypeError("config must be a dict")
         if task is not None and not (isinstance(task, str) and ID_RE.match(task)):
             raise ValueError("task must be a task id (board/tasks/<id>.md) or None")
+        if datasets is not None and not (isinstance(datasets, (list, tuple)) and all(isinstance(x, str) and x for x in datasets)):
+            raise TypeError("datasets must be a list of dataset ids (board/setup.json) or None")
+        backfill = check_backfill(backfill)
         json.dumps(config or {})  # fails early on settings that cannot be recorded
         self.project = pathlib.Path(project_dir).resolve() if project_dir else find_project()
         if not (self.project / "board" / "project.json").is_file():
@@ -390,13 +456,21 @@ class Run:
                        "resumed_from": resumed_from, "config": dict(config or {}), "metrics": {}, "artifacts": {}}
         if code != self.project:
             self.record["code_dir"] = str(code)
+        if backfill:
+            self.record["backfill"] = backfill
+        if datasets is not None:
+            self.record["datasets"] = list(dict.fromkeys(datasets))
         try:   # fingerprints of the data and the metric code named in setup.json: a claim card is pinned to them
-            pins = fingerprints(self.project, code, pins_dir)
+            pins = fingerprints(self.project, code, pins_dir, only=self.record.get("datasets"))
         except Exception as e:
             pins = {}
             warnings.warn("boardrun %s: fingerprints not recorded: %s" % (self.id, e), RuntimeWarning)
         if pins:
             self.record["pins"] = pins
+        blind = [i for i in self.record.get("datasets") or [] if not isinstance((pins.get("data") or {}).get(i), str)]
+        if blind:   # said, not refused: the id may be new, or the files may be on a disk that is away
+            warnings.warn("boardrun %s: no fingerprint for dataset %s (not in board/setup.json, no path there, or the path "
+                          "cannot be read): a claim card cannot tell when it changes" % (self.id, ", ".join(blind)), RuntimeWarning)
         self.max_samples, self.n_samples, self.n_dropped = max_samples, 0, 0
         self._pending = {"metrics.jsonl": [], "samples.jsonl": []}
         self._dirty, self._warned, self._finished = False, set(), False

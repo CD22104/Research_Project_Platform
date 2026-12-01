@@ -175,15 +175,34 @@ def _metric_groups(r):
     return {g: v for g, v in (m.items() if isinstance(m, dict) else []) if isinstance(v, dict)}
 
 
+def run_datasets(r):
+    """The datasets a run used: what it declared (run.json datasets, from boardrun's Run(datasets=...)), else
+    the names of its metric groups (a group is named after its dataset)."""
+    declared = (r.get("run") or {}).get("datasets")
+    if isinstance(declared, list):
+        return [x for x in declared if isinstance(x, str) and x]
+    return list(_metric_groups(r))
+
+
+def run_when(r):
+    """When a run's work was done: backfill.at for a run that re-records earlier work, else when it started."""
+    back = (r.get("run") or {}).get("backfill")
+    at = back.get("at") if isinstance(back, dict) else None
+    return at if isinstance(at, str) and at else _started(r)
+
+
 def claim_stale(claim, d):
     """Why what a card rests on is out of date: [{"why", …}], empty when nothing says so. The card is never
     changed: the user sees the reasons, with old numbers next to new ones, and decides.
 
     新运行    a finished run that is not in the evidence has the same settings as an evidence run (the keys of
-              project.json display.settings; the same kind, a test set in common) and started after it:
+              project.json display.settings; the same kind, a test set in common) and its work was done after
+              it (run_when: a run that re-records earlier work counts from when that work was done):
               {"why", "run": the newer run, "of": the evidence run, "numbers": [{"group", "metric", "old", "new"}]}
     数据版本  the newest run that recorded a fingerprint of a dataset recorded a different one than an
-              evidence run did: {"why", "dataset", "run": the evidence run, "latest": that newest run}
+              evidence run that used the dataset (run_datasets) did; "newest" is by when the record was made,
+              since a fingerprint is of the files as they were then:
+              {"why", "dataset", "run": the evidence run, "latest": that newest run}
     指标代码  the same for the fingerprint of the metric code: {"why", "run", "latest"}
     Without display.settings the first cannot be told; without fingerprints (runs started before boardrun
     recorded them, or setup.json names no paths) the other two cannot: see cannot_tell().
@@ -204,9 +223,10 @@ def claim_stale(claim, d):
         if not keys:
             break
         newer = [r for r in usable if charts.run_id(r) not in evidence and (r.get("run") or {}).get("kind") == (E.get("run") or {}).get("kind")
-                 and sig(r) == sig(E) and _started(r) > _started(E) and set(_metric_groups(r)) & set(_metric_groups(E))]
+                 and sig(r) == sig(E) and run_when(r) > run_when(E) and set(_metric_groups(r)) & set(_metric_groups(E))]
         if not newer:
             continue
+        newer.sort(key=lambda r: (run_when(r), charts.run_id(r)))
         R, old, new = newer[-1], _metric_groups(E), _metric_groups(newer[-1])
         want = [gm for gm in dict.fromkeys(cited.get(e, []) + drawn) if gm[0] in old and gm[0] in new]
         if not want:
@@ -228,7 +248,7 @@ def claim_stale(claim, d):
             latest_code = (charts.run_id(r), pins(r)["metric_code"])
     for e in evidence:
         mine = pins(runs[e])
-        for g in _metric_groups(runs[e]):
+        for g in run_datasets(runs[e]):
             sha = (mine.get("data") or {}).get(g) if isinstance(mine.get("data"), dict) else None
             if isinstance(sha, str) and g in latest_data and latest_data[g][1] != sha:
                 out.append({"why": "数据版本", "dataset": g, "run": e, "latest": latest_data[g][0]})
@@ -247,6 +267,15 @@ def cannot_tell(claim, d):
              and not isinstance((runs[e].get("run") or {}).get("pins"), dict)]
     if blind:
         out.append("这些运行没有记数据和指标代码的指纹，它们变没变查不了：%s" % "、".join(blind))
+    for e in _list((claim.get("meta") or {}).get("evidence")):
+        pins = (runs[e].get("run") or {}).get("pins") if isinstance(e, str) and e in runs else None
+        if not isinstance(pins, dict):
+            continue
+        used, data = run_datasets(runs[e]), pins.get("data") if isinstance(pins.get("data"), dict) else {}
+        lacking = [g for g in used if not isinstance(data.get(g), str)]
+        if lacking:   # the run has fingerprints, but not of what it used: nothing would ever say this data changed
+            out.append("运行「%s」用的数据集「%s」没有指纹，它变没变查不了：分组名要和 setup.json 里写了 path 的数据集 id 一样，"
+                       "或者启动运行时用 datasets 声明用了哪些数据集" % (e, "、".join(lacking)))
     return out
 
 

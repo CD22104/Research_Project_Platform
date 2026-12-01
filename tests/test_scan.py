@@ -503,6 +503,20 @@ class EntryRecords(FixtureCase):
     def checks_of(self, prefix):
         return {(c["where"], c["what"]) for c in self.demo()["checks"] if c["where"].startswith(prefix)}
 
+    def test_a_backfilled_run_says_when_the_work_was_done(self):
+        runs = os.path.join(self.root, "demo", "board", "runs")
+        for rid, back in (("bf-ok", {"at": "2026-11-20", "source": "outputs/x.csv"}), ("bf-same-day", {"at": "2026-12-01"}),
+                          ("bf-late", {"at": "2026-12-02"}), ("bf-late-time", {"at": "2026-12-01T09:00:00Z"}),
+                          ("bf-none", {"commit": "abc"}), ("bf-odd", "2026-11-20")):
+            os.makedirs(os.path.join(runs, rid))
+            with open(os.path.join(runs, rid, "run.json"), "w", encoding="utf-8") as f:
+                json.dump({"id": rid, "kind": "data", "attempt": None, "status": "完成", "started": "2026-12-01T08:00:00Z",
+                           "ended": "2026-12-01T08:00:05Z", "config": {}, "metrics": {}, "backfill": back}, f)
+        got = {w.split("/")[1]: what for w, what in self.checks_of("runs/bf-") if "backfill" in what}
+        self.assertEqual(sorted(got), ["bf-late", "bf-late-time", "bf-none", "bf-odd"])
+        self.assertIn("比这条记录的开始时间（2026-12-01T08:00:00Z）还晚", got["bf-late"])
+        self.assertIn("现在读不出时间", got["bf-none"])
+
     def test_attempt_title_and_method(self):
         board = os.path.join(self.root, "demo", "board", "attempts")
         with open(os.path.join(board, "2026-11-21-x.md"), "w", encoding="utf-8") as f:

@@ -324,12 +324,14 @@ with boardrun.Run(attempt="<尝试 id>", kind="train", config=cfg) as run:
 运行记录了 `attempt`，尝试的 `runs` 列表就可以不写（控制台两边都认）。下面是字段说明；没接入模块的旧运行照这个格式手写。
 
 ```
-{"id", "kind", "attempt", "task", "status", "server", "gpus", "pid", "tmux", "started", "ended", "exit_code", "commit", "code_dir", "resumed_from", "config", "metrics", "artifacts"}
+{"id", "kind", "attempt", "task", "status", "server", "gpus", "pid", "tmux", "started", "ended", "exit_code", "commit", "code_dir", "resumed_from", "datasets", "backfill", "config", "metrics", "artifacts"}
 ```
 - `kind`：train / eval / data / smoke / 其他。`kind` 为 data 的运行在运行页单独成表。
 - `status`：运行中 / 完成 / 失败 / 被中断。失败和被中断时可以有 `error`（一句话的原因）。控制台另外显示一个观测到的状态：运行中（心跳是新的或看到了进程）/ 状态未知（心跳停了、机器连不上，显示最后观测时间；或者手写的记录进程已经不在）/ 已结束 / 已中断（心跳停了、机器上也没有进程；收尾程序随后会把记录改成被中断）。手写的旧记录没有心跳，进程不在时分不清是跑完了还是被杀了，所以只显示「状态未知」，由写记录的会话核对：跑完了就补状态和指标，没跑完就标被中断。
 - `commit`：代码的提交号；末尾 `-dirty` 表示运行时有未提交的改动。
 - `pins`（boardrun 自动写）：`{"data": {数据集 id: 指纹}, "metric_code": 指纹}`，来自 `setup.json` 里写的路径；读不到的是 `null`。`boardrun`：记录的版本号。
+- `datasets`（可选）：这次运行用到的数据集 id，启动时声明：`boardrun.Run(..., datasets=["test_iid"])`，命令行是 `--dataset test_iid`（可以写几次）。声明了，就只给这几个数据集算指纹，结论卡的过期检测也只看它们；没声明，就给所有写了 `path` 的数据集算指纹，并把指标的分组名当作用到的数据集。分组名不是数据集 id 时（例如几批样本放在同一个分组里比较）一定要声明，否则数据变了没有东西会发现，结论卡上会写「查不了」。带编号的数据集（`val_sub{n}`）按实际的 id 声明（`val_sub3`）。
+- `backfill`（可选）：这条运行是**补录**以前做的事（当时只写进了文档、没有运行记录的分析）时写：`boardrun.Run(..., backfill={"at": "2026-11-25", "commit": "当时的提交号", "source": "当时的产物在哪", "note": "一句说明"})`，命令行是 `--backfill-at` 等。只有 `at` 必写，是日期或 `2026-11-25T03:00:00Z` 这样的时间，不能晚于现在。`started` 和 `commit` 照旧是这条记录自己的时间和代码，不要改成当时的。控制台在运行上标「补录」；判断「有没有同配置的新运行」时，补录的运行按 `at` 算先后。补录也要过「代码已提交」「核心实验先有预期」两道关。
 - **运行结束后记录不改。** 结论卡钉在运行记录上，记录一改，钉住的数就变了。要补指标、重新计分，就另跑一次（`kind` 用 `eval` 或 `data`，得到新的运行编号），旧记录原样留着。收尾程序把进程已经不在的运行标成「被中断」是给它收尾，不算改。
 - `metrics` 按「分组 → 指标」组织，分组通常是测试集，例如 `{"test_iid": {"accuracy": 0.6, "correct": 361, "n": 602}}`。分组名和指标名要在 `setup.json` 里有定义。
 - `config`、`artifacts` 是对象，控制台显示成两列的键值表。

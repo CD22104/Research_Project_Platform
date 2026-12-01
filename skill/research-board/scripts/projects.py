@@ -978,6 +978,14 @@ def check_project(d, limit=200):
         at = r["run"].get("attempt")
         if at and at not in att_ids:
             add(r["dir"] + "/run.json", "attempt「%s」不存在" % at)
+        # a run that re-records earlier work: when that work was done has to be written, and cannot be after the record
+        if "backfill" in r["run"]:
+            back, started = r["run"]["backfill"], r["run"].get("started")
+            at = back.get("at") if isinstance(back, dict) else None
+            if not (isinstance(at, str) and re.match(r"^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}:\d{2}Z)?$", at)):
+                add(r["dir"] + "/run.json", "backfill 要写成 {\"at\": 原来做这件事的时间（2026-11-25 或 2026-11-25T03:00:00Z）, …}，现在读不出时间")
+            elif isinstance(started, str) and (at[:10] > started[:10] or (len(at) > 10 and at > started)):
+                add(r["dir"] + "/run.json", "backfill.at（%s）比这条记录的开始时间（%s）还晚：补录的是以前做的事" % (at, started))
         # a run record is not edited once the run has ended (runs whose recorder says so; closing a dead run is its end)
         ended = r["run"].get("ended")
         if _is_num(r["run"].get("boardrun")) and r["run"]["boardrun"] >= 2 and isinstance(ended, str) and r.get("record_mtime"):

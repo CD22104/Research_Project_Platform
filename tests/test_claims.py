@@ -218,6 +218,49 @@ class Stale(unittest.TestCase):
         self.assertIn("没有记数据和指标代码的指纹，它们变没变查不了：r1", C.cannot_tell(card(), d)[0])
         self.assertEqual(C.cannot_tell(card(), self.project()), [])
 
+    def test_only_the_datasets_a_run_declared_are_compared(self):
+        def run(rid, started, a, b=None, declared=("a",)):   # numbers in a group that is not a dataset id; says which data it used
+            r = prun(rid, started, "arm-" + rid, 0.8)
+            r["run"]["pins"] = {"data": dict({"a": a}, **({"b": b} if b else {}))}
+            if declared is not None:
+                r["run"]["datasets"] = list(declared)
+            return r
+        project = lambda *runs: {"runs": list(runs), "project": {"display": {"settings": ["arm"]}}}
+        base = (run("r1", "01", "a1"), run("r2", "02", "a1"))
+        self.assertEqual(C.run_datasets(base[0]), ["a"])
+        self.assertEqual(C.claim_stale(card(), project(*base, run("r9", "09", "a1", b="b2", declared=("a", "b")))), [])   # b is not theirs
+        got = C.claim_stale(card(), project(*base, run("r9", "09", "a2")))
+        self.assertEqual([(s["why"], s["dataset"], s["run"], s["latest"]) for s in got], [("数据版本", "a", "r1", "r9"), ("数据版本", "a", "r2", "r9")])
+        self.assertEqual(C.cannot_tell(card(), project(*base)), [])
+        # without a declaration the group name stands for the dataset, and "test" has no fingerprint: said, not passed over
+        old = run("r1", "01", "a1", declared=None)
+        self.assertEqual(C.run_datasets(old), ["test"])
+        self.assertEqual([s["run"] for s in C.claim_stale(card(), project(old, base[1], run("r9", "09", "a2")))], ["r2"])
+        told = C.cannot_tell(card(), project(old, base[1]))
+        self.assertEqual(len(told), 1)
+        self.assertIn("运行「r1」用的数据集「test」没有指纹", told[0])
+        none = run("r1", "01", "a1", declared=())                                        # a run that says it used no dataset
+        self.assertEqual(C.cannot_tell(card(), project(none, base[1])), [])
+
+    def test_a_run_that_re_records_earlier_work_is_as_old_as_that_work(self):
+        late = prun("r3", "03", "warm", 0.74, seed=2)
+        self.assertEqual([s["run"] for s in self.stale(late)], ["r3"])
+        late["run"]["backfill"] = {"at": "00"}                                           # recorded now, done before r2
+        self.assertEqual(C.run_when(late), "00")
+        self.assertEqual(self.stale(late), [])
+        d = self.project(prun("r3", "015", "warm", 0.74, seed=2))                         # evidence that is itself re-recorded old work
+        d["runs"][1]["run"]["backfill"] = {"at": "011"}
+        self.assertEqual([s["run"] for s in C.claim_stale(card(), d)], ["r3"])
+        d["runs"][1]["run"]["backfill"] = {"at": "016"}
+        self.assertEqual(C.claim_stale(card(), d), [])
+        for bad in (None, "x", {}, {"at": 5}):                                           # a badly written one counts from its start
+            late["run"]["backfill"] = bad
+            self.assertEqual(C.run_when(late), "03", bad)
+        # a fingerprint is of the files when the record was made: the newest record still says what the data is now
+        pinned = prun("r9", "09", "other", 0.5, data="d2", code="c1")
+        pinned["run"]["backfill"] = {"at": "00"}
+        self.assertEqual([(s["why"], s["latest"]) for s in self.stale(pinned)], [("数据版本", "r9"), ("数据版本", "r9")])
+
     def test_changes_since_the_user_last_looked(self):
         runs = [dict(prun("r1", "01", "base", 0.79), ended="2026-11-10T00:00:00Z"), dict(prun("r2", "02", "warm", 0.81), ended="2026-11-20T00:00:00Z"),
                 dict(prun("s", "03", "warm", 0.5, kind="smoke"), ended="2026-11-21T00:00:00Z")]

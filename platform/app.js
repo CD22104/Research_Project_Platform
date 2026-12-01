@@ -1478,7 +1478,7 @@ function runsTable(d, r, Q, {c, disp, g, shown, vals, cfg, attOf, sel}) {
     const rr = x.run || {}, a = attOf(x), att = c.attById.get(a);
     return `<tr class="run${x === sel ? ' open' : ''}" data-href="${runsLink(d, Q, {}, runKey(x))}">
       <td class="rname"><b>${esc(c.label(x))}</b>${c.label(x) !== runKey(x) ? `<div class="small">${esc(runKey(x))}</div>` : ''}` +
-      `${rr.status && rr.status !== '完成' ? ' ' + B.pill(rr.status) : ''} ${statePill(x.state)}</td>
+      `${rr.status && rr.status !== '完成' ? ' ' + B.pill(rr.status) : ''} ${statePill(x.state)}${backfillTag(rr)}</td>
       ${multiAtt ? `<td class="small">${att ? `<a href="${plink(d.name, 'flow', 'a:' + a)}">${esc(attName(att))}</a>` : esc(a) || '—'}</td>` : ''}
       ${settings.map(k => setCell(x, k)).join('')}${metrics.map(col => metCell(x, col)).join('')}
       <td class="small">${esc(B.day(rr.started) || '—')}</td></tr>`;
@@ -1597,9 +1597,14 @@ function groupNote(d, gname, n, missing) {
   const samples = ds && datasetSamples(d, gname) ? ` <a href="${plink(d.name, 'setup', 'ds:' + gname)}">看样例 →</a>` : '';
   return `<div class="tmeta">${what}${samples}<br>本组 ${n} 次运行${missing ? `，另有 ${missing} 次没有这组指标` : ''}</div>`;
 }
+// a run that re-records work done earlier (run.json backfill): said wherever the run's date is shown
+const backfillTag = rr => rr.backfill && rr.backfill.at ? ` <span class="tag2" title="补录：这件事是 ${esc(B.day(rr.backfill.at) || rr.backfill.at)} 做的，记录是后来补的">补录</span>` : '';
+const backfillText = rr => { const b = rr.backfill; if (!b || !b.at) return null;
+  return [`原来做于 ${b.at.length > 10 ? B.when(b.at) : b.at}`, b.commit ? `当时的 commit ${b.commit}` : '', b.source ? `产物 ${b.source}` : '', b.note || ''].filter(Boolean).join(' · '); };
 function runDetail(d, x) {
   const c = ctx(d), rr = x.run || {}, s = x.series, p = placeOfRun(d, x);
-  const facts = [['运行编号', runKey(x)], ['类型', rr.kind], ['服务器', rr.server ? rr.server + gpusText(rr) : null], ['开始', B.when(rr.started)], ['结束', B.when(rr.ended)],
+  const facts = [['运行编号', runKey(x)], ['类型', rr.kind], ['服务器', rr.server ? rr.server + gpusText(rr) : null], ['开始', B.when(rr.started)], ['结束', B.when(rr.ended)], ['补录自', backfillText(rr)],
+    ['数据集', Array.isArray(rr.datasets) ? (rr.datasets.map(g => c.groupName(g)).join('、') || '没有用到') + '（运行自己声明的）' : null],
     ['tmux', rr.tmux], ['PID', rr.pid], ['commit', rr.commit], ['续自', rr.resumed_from],
     ['没留下的样本', rr.samples_dropped ? rr.samples_dropped + ' 条（超过了这次运行的样本上限，结论卡引用不了它们）' : null], ['目录', x.dir]].filter(([, v]) => v != null && v !== '');
   // all test sets this run has numbers for, primary columns

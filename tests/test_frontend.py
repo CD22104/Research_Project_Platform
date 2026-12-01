@@ -139,12 +139,13 @@ def make_grid(root):
         if rid in ("g05", "g06"):
             config["seed"] = int(rid[-1]) - 4
         n = 20 if rid == "g08" else 200                                   # g08 is a spot check
-        put("runs/%s/run.json" % rid, {"id": rid, "kind": "eval", "attempt": "2026-11-25-" + att, "status": "被中断" if rid == "g07" else "完成",
-                                        "started": "2026-11-25T%02d:00:00Z" % (i + 1), "config": config,
-                                        "metrics": {"ag": {"n": n, "of": 200, "false_allow": fa, "false_block": fb, "cost": round(0.002 + i * 0.0001, 4)}}})
+        more = {"backfill": {"at": "2026-11-20", "commit": "abc1234", "source": "outputs/old/table.csv"}, "datasets": ["ag_s4"]} if rid == "g09" else {}
+        put("runs/%s/run.json" % rid, dict({"id": rid, "kind": "eval", "attempt": "2026-11-25-" + att, "status": "被中断" if rid == "g07" else "完成",
+                                             "started": "2026-11-25T%02d:00:00Z" % (i + 1), "config": config,
+                                             "metrics": {"ag": {"n": n, "of": 200, "false_allow": fa, "false_block": fb, "cost": round(0.002 + i * 0.0001, 4)}}}, **more))
 
 
-GRID_ROUTES = {"t": "#/p/grid/runs", "worst": "#/p/grid/runs?sort=m:false_allow&desc=1", "where": "#/p/grid/runs?where=model:haiku",
+GRID_ROUTES = {"t": "#/p/grid/runs", "g09": "#/p/grid/runs/g09", "g01": "#/p/grid/runs/g01", "worst": "#/p/grid/runs?sort=m:false_allow&desc=1", "where": "#/p/grid/runs?where=model:haiku",
                "att": "#/p/grid/runs?att=2026-11-25-other", "st": "#/p/grid/runs?st=%E8%A2%AB%E4%B8%AD%E6%96%AD",
                "pv": "#/p/grid/runs?view=pivot", "setup": "#/p/grid/setup", "pv2": "#/p/grid/runs?view=pivot&att=2026-11-25-info&rows=model&cols=condition&metric=false_block"}
 RUN_ROWS = r'<tr class="run[^"]*" data-href="#/p/grid/runs/(g\d+)'
@@ -185,6 +186,17 @@ class RunsTable(unittest.TestCase):
         self.assertIn('href="#/p/grid/runs?sort=m%3Afalse_allow&amp;desc=1">错误放行 ▲</a>', t)   # the sorted header flips
         self.assertIn("&lt;img src=x onerror=", row("g10"))                     # settings are text
         self.assertNotIn("<img", t)
+
+    def test_a_backfilled_run_and_the_datasets_a_run_declared(self):
+        t = self.m("t")
+        row = lambda rid: re.search(r'data-href="#/p/grid/runs/%s".*?</tr>' % rid, t, re.S).group(0)
+        self.assertIn('>补录</span>', row("g09"))                                # the date in the table is when the record was made
+        self.assertNotIn("补录", row("g01"))
+        text = lambda key: re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", self.m(key))))
+        self.assertIn("补录自 原来做于 2026-11-20 · 当时的 commit abc1234 · 产物 outputs/old/table.csv", text("g09"))
+        self.assertIn("数据集 AuthGate 小样（运行自己声明的）", text("g09"))
+        self.assertNotIn("补录自", text("g01"))
+        self.assertNotIn("运行自己声明的", text("g01"))
 
     def test_sort_and_filters(self):
         self.assertEqual(re.findall(RUN_ROWS, self.m("worst"))[:2], ["g08", "g06"])

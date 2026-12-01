@@ -121,6 +121,73 @@ class Boardrun(unittest.TestCase):
             self.assertEqual(json.load(f)["pins"], pin())                       # the run records them when it starts
         self.assertEqual(len(os.listdir(state)), 1)                             # remembered per project, outside it
 
+    def pinned_project(self, name):
+        """A project with two datasets that name a path (a, b), one without (c) and a numbered one (sub{n})."""
+        root = make_project(os.path.join(self.tmp, name))
+        os.makedirs(os.path.join(root, "data"))
+        for f_, text in (("a.jsonl", "1\n"), ("b.jsonl", "2\n"), ("sub.jsonl", "3\n")):
+            with open(os.path.join(root, "data", f_), "w") as f:
+                f.write(text)
+        setup_path = os.path.join(root, "board", "setup.json")
+        with open(setup_path) as f:
+            setup = json.load(f)
+        setup["datasets"] = [{"id": "a", "path": "data/a.jsonl"}, {"id": "b", "path": os.path.join(root, "data", "b.jsonl")},
+                             {"id": "c"}, {"id": "sub{n}", "path": "data/sub.jsonl"}]
+        with open(setup_path, "w") as f:
+            json.dump(setup, f)
+        git(root, "add", ".")
+        git(root, "commit", "-q", "-m", "data")
+        return root
+
+    def test_a_run_that_declares_its_datasets_pins_only_those(self):
+        root, state = self.pinned_project("declared"), os.path.join(self.tmp, "declared-state")
+        every = boardrun.fingerprints(root, state_dir=state)
+        self.assertEqual(sorted(every["data"]), ["a", "b", "sub{n}"])
+        self.assertEqual(len(every["data"]["b"]), 64)                           # an absolute path is read as it is
+        some = boardrun.fingerprints(root, state_dir=state, only=["a", "sub3", "c", "nowhere"])
+        self.assertEqual(some["data"], {"a": every["data"]["a"], "sub3": every["data"]["sub{n}"], "c": None, "nowhere": None})
+        memo = os.path.join(state, os.listdir(state)[0])
+        with open(memo) as f:
+            self.assertEqual(len(json.load(f)), 3)                              # what the other datasets cost to read is not thrown away
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            with boardrun.Run("2026-11-22-a1", project_dir=root, heartbeat_s=0, pins_dir=state, datasets=["a"]) as run:
+                pass
+            self.assertEqual([x for x in w if "no fingerprint" in str(x.message)], [])
+            with boardrun.Run("2026-11-22-a1", project_dir=root, heartbeat_s=0, pins_dir=state, datasets=["a", "nowhere", "a"]) as odd:
+                pass
+            self.assertEqual(len([x for x in w if "no fingerprint for dataset nowhere" in str(x.message)]), 1)   # said, not refused
+        rec = record(run.dir)
+        self.assertEqual((rec["datasets"], rec["pins"]["data"]), (["a"], {"a": every["data"]["a"]}))
+        self.assertEqual((record(odd.dir)["datasets"], record(odd.dir)["pins"]["data"]), (["a", "nowhere"], {"a": every["data"]["a"], "nowhere": None}))
+        with boardrun.Run("2026-11-22-a1", project_dir=root, heartbeat_s=0, pins_dir=state) as plain:
+            pass
+        self.assertNotIn("datasets", record(plain.dir))                         # not declared: every dataset, as before
+        self.assertEqual(record(plain.dir)["pins"], every)
+        for bad in ("a", [1], [""]):
+            with self.subTest(bad=bad), self.assertRaises(TypeError):
+                boardrun.Run("2026-11-22-a1", project_dir=root, heartbeat_s=0, pins_dir=state, datasets=bad)
+        d = projects.scan_project(os.path.join(root, "board"))
+        self.assertEqual([c for c in d["checks"] if "runs/" in json.dumps(c, ensure_ascii=False)], [])
+
+    def test_a_run_that_re_records_earlier_work_says_so(self):
+        back = {"at": "2026-11-25", "commit": "abc1234", "source": "outputs/audit/table.csv", "note": "审查是当时做的"}
+        with self.run_(kind="data", backfill=back) as r:
+            r.result("test_iid", n=42)
+        rec = record(r.dir)
+        self.assertEqual(rec["backfill"], back)
+        self.assertNotEqual(rec["started"][:10], "2026-11-25")                  # started and commit are still this record's own
+        self.assertNotEqual(rec["commit"], "abc1234")
+        self.assertEqual(record(self.run_(backfill={"at": "2026-11-25T03:00:00Z"}).dir)["backfill"], {"at": "2026-11-25T03:00:00Z"})
+        before = sorted(os.listdir(os.path.join(self.proj, "board", "runs")))
+        for bad in ({}, {"at": "去年"}, {"at": "2026-13-45"}, {"at": "2026-11-25 03:00"}, {"at": "2999-01-01"}, {"at": "2026-11-25", "by": "x"},
+                    {"at": "2026-11-25", "commit": ""}, {"at": "2026-11-25", "source": 3}, "2026-11-25", ["2026-11-25"]):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.run_(backfill=bad)
+        self.assertEqual(sorted(os.listdir(os.path.join(self.proj, "board", "runs"))), before)   # refused before anything is written
+        d = projects.scan_project(os.path.join(self.proj, "board"))
+        self.assertEqual([c for c in d["checks"] if r.id in json.dumps(c, ensure_ascii=False)], [])
+
     def test_no_paths_no_pins(self):
         root = make_project(os.path.join(self.tmp, "nopins"))
         self.assertEqual(boardrun.fingerprints(root, state_dir=os.path.join(self.tmp, "s2")), {})
@@ -309,6 +376,24 @@ class Boardrun(unittest.TestCase):
         self.assertEqual((code, rec["status"], rec["error"]), (3, "失败", "exit code 3"))
         code, rec = cli(sys.executable, "-c", "import os, signal; os.kill(os.getpid(), signal.SIGTERM)", rid="killed")
         self.assertEqual(rec["status"], "被中断")
+
+    def test_command_line_takes_datasets_and_backfill(self):
+        def cli(*flags, rid):
+            p = subprocess.run([sys.executable, "-m", "boardrun", "run", "--attempt", "2026-11-22-a1", "--kind", "data", "--id", rid,
+                                "--project", self.proj, *flags, "--", sys.executable, "-c", "pass"],
+                               cwd=os.path.join(SCRIPTS, "boardrun"), capture_output=True, text=True)
+            path = os.path.join(self.proj, "board", "runs", rid)
+            return p.returncode, record(path) if os.path.isdir(path) else None, p.stderr
+        code, rec, _ = cli("--dataset", "test_iid", "--dataset", "other", "--backfill-at", "2026-11-25", "--backfill-source", "outputs/t.csv", rid="both")
+        self.assertEqual((code, rec["datasets"], rec["backfill"]), (0, ["test_iid", "other"], {"at": "2026-11-25", "source": "outputs/t.csv"}))
+        code, rec, _ = cli(rid="neither")
+        self.assertEqual((code, "datasets" in rec, "backfill" in rec), (0, False, False))
+        code, rec, err = cli("--backfill-at", "去年", rid="wrong")
+        self.assertEqual((code, rec), (2, None))                                # refused, nothing written, the command not run
+        self.assertIn("backfill needs 'at'", err)
+        code, rec, err = cli("--backfill-commit", "abc1234", rid="half")
+        self.assertEqual((code, rec), (2, None))
+        self.assertIn("need --backfill-at", err)
 
     # 8 ----------------------------------------------------------------- heartbeat and exit receipt
     def test_heartbeat_advances_and_cli_records_exit_code(self):
