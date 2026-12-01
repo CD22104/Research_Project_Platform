@@ -1,8 +1,8 @@
 # 控制台开发：交接
 
 ## ▶ 下一个会话从这里开始（2026-12-01）
-**现在的状态**：「问题树、结论卡、图表、节点复核」四批都做完并**上线了**（2026-12-01）。需求原文：`~/desk/requests/2026-11-30-question-tree-claims-charts.md`。
-- 提交 62d488a…3d80c6f（测试 302 个全过）。远程 master 在 f802824；之后的交接提交（840b22b 起，只改 NOTES.md）还在本地，要用户运行 `bash ~/desk/tools/push-with-github-token.sh ~/gpu-board` 才推得上去。
+**现在的状态**：试点反馈的改动做完了，**新 skill（95a64cf4…）等用户运行分发脚本**，见下面「试点反馈」。在这之前：「问题树、结论卡、图表、节点复核」四批都做完并**上线了**（2026-12-01）。需求原文：`~/desk/requests/2026-11-30-question-tree-claims-charts.md`。
+- 提交 62d488a…3d80c6f（测试 302 个全过）。远程 master 在 ba5cc49；之后的提交（3a9fb8b 起）还在本地，要用户运行 `bash ~/desk/tools/push-with-github-token.sh ~/gpu-board` 才推得上去。
 - skill `9550b98415328754a3108d800b3a489048226e2fa6e6b08a4ae3bdfbce5d9837`（来自 3d80c6f）：用户 12-01 在这个对话里同意并运行了分发脚本；我逐台核对过 6 台（版本、每个文件对清单、skills 目录里只有它）。钩子、配置、crontab 没动。
 - boardrun 已发布到共享盘（SOURCE.txt 写 f802824，内容和 3d80c6f 的 skill 里那份相同）。新运行的记录带 `boardrun: 2`。
 - 控制台跑的是最新代码；a100 的 reconcile / dispatch 在分发后的那一轮正常跑过。
@@ -14,21 +14,33 @@
 3. `~/desk/CLAUDE.md` 里记的 skill 当前版本我改成了 9550b984…（分发是在这个对话里做的，研究服务台的对话不知道）。
 4. monitor-bench 有 82 个旧运行的 `run.json` 在结束约 13 小时后被改过；旧记录不会被报，新运行（`boardrun: 2`）再这样改会被报。
 
-### 试点反馈（2026-12-01 傍晚收到，方案已给用户，等用户选；还没改代码）
-原文：`/shared/ssd/dchen/monitor-bench/board/docs/2026-12-01-console-feedback.md`（10 条）。项目会话 monitor-bench2 发不了消息过来，用户让它写成文档；我用 SendMessage 回了它现在就能答的几条。
-对照代码和实际页面查到的事实：
-- 第 1 条：`bare_numbers` 只免掉 setup.json 里名字的原样写法。「Claude Sonnet 5.5」不报，「Sonnet 5.5」「GPT-6.2 Astra」报（连字符不在前瞻排除的字符里）。「AUROC 0.91」「F1 0.85」现在会报，改规则时不能把它们放过去。
-- 第 2 条：`projects.py` 里一页纸用 `len(v["text"])` 算原文长度，`{{run:…}}` 也算。
-- 第 3 条：结论卡的自查只看「差多大」里有没有「预期」两个字，写「用户没写预期」能过。没有东西被卡住。
-- 第 4 条：`_path_sha` 用 `os.path.join`，绝对路径和 `~` 现在就能用；指纹只按内容算。格式文档只写了「相对项目」。
-- 第 7 条：`fingerprints` 给 setup.json 里所有有 path 的数据集算指纹（按路径、大小、修改时间缓存）。`claim_stale` 只比依据运行的指标分组名对应的数据集。缺口：分组名不是数据集 id 时什么都不比，`cannot_tell` 也不说。
-- 第 8 条：`chart_data` 的 `group` 只能是一个字符串。
-- 第 9 条：起了只读副本看了卡 `sonnet-fa-label-share` 的页面。95% 区间画了，对照组标了。两个显示问题：对照的值是 0 和 0.02，灰柱子没有高度，图上看不出哪格是对照；卡的标题把反引号原样显示。
-- 第 10 条：`Run(max_samples=)` 可以调大；到上限时 `sample()` 只返回 False，没有提示。
-看真实项目页面的做法：把项目的 `board/` 拷到临时目录当 `projects_root`，照 `tests/test_frontend.py` 的 `start_server` 写临时配置起服务再截图；不要直接指向真实项目（打开首页会往 `marks.jsonl` 写「看过」）。
+### 试点反馈：做完了，等分发（2026-12-01 晚）
+原文：`/shared/ssd/dchen/monitor-bench/board/docs/2026-12-01-console-feedback.md`（10 条）。项目会话 monitor-bench2 发不了消息过来，用户让它写成文档；我用 SendMessage 回过它当时能答的几条。用户选了：小改动照建议做，第 6、7、8 条都选 A，第 3、5 条先放着；签名和关键测试用户确认过（「做吧」）。
+- 提交 cc73e49（小改动）、62a74cf（数据集声明、补录）、b62f2bf（图跨测试集），测试 315 个全过，都只在本地（远程 master 在 ba5cc49）。
+- **skill 新版本 `95a64cf4b405709aeede305614712fc924cd6734f9a48ce6c3f4a81ab25fe3a3`（来自 b62f2bf），还没分发**；6 台装的还是 9550b984…。钩子、配置、crontab 不用动。分发命令：`bash ~/desk/rules/distribute-skill.sh b62f2bf 95a64cf4b405709aeede305614712fc924cd6734f9a48ce6c3f4a81ab25fe3a3 9550b98415328754a3108d800b3a489048226e2fa6e6b08a4ae3bdfbce5d9837 ~/desk/rules/research-board.config.json`，用户运行，之后逐台核对，并把 `~/desk/CLAUDE.md` 里记的版本改掉。
+- 已经生效的：控制台 21:09 重启，跑的是新代码；boardrun 已发布到共享盘（SOURCE.txt 写 b62f2bf）。先发布 boardrun 再分发 skill 是有意的：新参数向后兼容，反过来的话文档会提到还不能用的参数。核对过：各台装的旧版记录检查读得了带 `datasets`、`backfill`、`samples_dropped` 的运行记录，不多报。
+- 用 monitor-bench 记录的副本对照过改动前后：135 个运行，记录检查条数不变，卡 `sonnet-fa-label-share` 的七项检查和图上的数一样；「Sonnet 5.5」不再被报；页面上对照那格的标签是「correct50（对照）」。
+
+做了什么：
+- **名字**：`claims.known_names` 多给名字的后半截（以带字母的词开头、含数字）。「AUROC 0.91」照旧报；setup.json 里没有的名字照旧报。`one_line` 去掉反引号和加粗记号（列表、待办里没有东西渲染它们）；卡页标题用 `B.inline`，链接里用 `plainLine`（`plain` 这个名字 app.js 已经占了，各脚本合成一个文件，重名整页报错）。
+- **字数**：`projects.shown_len`，一个 `{{…}}` 按 `REF_LEN`（6）算；一页纸两处和简报都用它。
+- **对照标签**：`common.js` 的 `xLabel` 多一个 `tag`，一个横轴位置的格子全是对照时加「（对照）」；名字太长要截时保住这个标签。
+- **boardrun 提示**：样本超过 `max_samples` 提示一次，结束时记 `samples_dropped`（运行页显示）；`ratio_hint`：一个分组里有 0 到 1 之间的小数、却没有任何一个配齐 `display.ratio` 的两列时，正常结束时提示一次。
+- **数据集声明**：`Run(datasets=[…])`、`--dataset`，`fingerprints(only=)`；带编号的 id 能对上 setup.json 里的 `x{n}`；没有指纹的 id 只提示。带 `only` 的调用不清指纹缓存里别的数据集（否则交替跑会反复重读大文件）。`claims.run_datasets`：声明的，否则指标分组名。`cannot_tell` 多一种：运行有指纹，但用到的数据集没有。
+- **补录**：`Run(backfill={at, commit, source, note})`、`--backfill-*`，`check_backfill` 在写任何东西之前校验。`claims.run_when` 只用在「同配置的新运行」的先后；「最新指纹」仍按 `started`。记录检查两条（读不出时间、比记录还晚）。运行表标「补录」，运行页有「补录自」「数据集」。
+- **图跨测试集**：`group` 可以是列表，`charts.GROUP_KEY`（`@group`）可以当 x、color、facet，也能写进 where、baseline；`matches(r, where, group=None)`。结果多 `groups`，每格多 `group`。页面经 `chartOpts` 的 `label` 把测试集 id 显示成名字。
+
+和确认过的方案不同或细化的地方（要告诉用户的都在最后的汇报里说了）：
+- 命令行多了 `--backfill-note`；错的 `--backfill-at` 退出码 2，不运行命令。
+- `backfill.at` 写了时间就必须是 `…Z` 的 UTC，和 `started` 同一种写法，才能比先后。
+- 运行声明了 `datasets: []`（没用数据集）时不提示「查不了」。
+
+没做的（用户同意先放着）：第 3 条结论卡的 `expect_skip`；第 5 条派生数据集。
+测试里新的夹具：grid 项目的 g09 带 `backfill`、`datasets` 和第二个测试集 `ag_s4`，实验 `2026-11-25-other` 有一张跨测试集的图；tree 项目的卡 `thin` 的结论里有反引号和加粗。
+看真实项目页面的做法：把项目的 `board/` 拷到临时目录当 `projects_root`，照 `tests/test_frontend.py` 的 `start_server` 写临时配置起服务再截图；不要直接指向真实项目（打开首页会往 `marks.jsonl` 写「看过」）。`cp -r` 会改文件时间，副本里带 `boardrun: 2` 的运行会被报「结束后又被改过」，那是拷贝造成的。
 
 ### 新会话怎么开始
-这一轮的开发对话已经归档（上下文太长）。新对话读完本文件和 CLAUDE.md 就可以接：现在没有做到一半的代码，工作区是干净的。最可能的下一件事是试点反馈（上面第 1 条）；其次是下面「还没做、或者知道不够好的」里的项，都要先问用户做哪个。
+这一轮的开发对话已经归档（上下文太长）。新对话读完本文件和 CLAUDE.md 就可以接：现在没有做到一半的代码，工作区是干净的。最可能的下一件事是分发新 skill（上面「试点反馈」）和试点的下一轮反馈；其次是下面「还没做、或者知道不够好的」里的项，都要先问用户做哪个。
 
 ### 做了什么（按批）
 用户 2026-11-30 确认了方案（五处取舍都按推荐，28 条设计决定、签名和测试都同意），12-01 说「今晚尽量完成开发」。
