@@ -1154,6 +1154,48 @@ def relay(root, run=subprocess.run, live=None):
     return out
 
 
+def entry_sessions(root, project, live, me=None):
+    """The other conversations alive in a project: what closing the project's standing entry would cut off.
+
+    live  rows of live_sessions(); None (the list could not be read) raises TaskError, because "cannot tell"
+          must never read as "nobody else is here"
+    me    the calling session's id, left out of the result
+    -> [{"session", "name", "cwd", "status", "task"}] sorted by name: sessions whose working directory is the
+       project's directory or inside it (a worktree); task is the 进行中 card that names the session, if any."""
+    if live is None:
+        raise TaskError("读不到本机的会话列表（claude agents --json），不能当成「没有别的对话」：先不要关入口，问用户")
+    proj = os.path.realpath(os.path.join(root, project))
+    doing = {}
+    for (name, task), meta in _task_cards(root).items():
+        if name == project and meta.get("status") == "进行中":
+            for r in ["%s·%s" % (name, task)] + [str(x) for x in P._list(meta.get("sessions"))]:
+                doing.setdefault(r, task)
+    out = []
+    for x in live:
+        cwd = os.path.realpath(x["cwd"]) if isinstance(x.get("cwd"), str) and x["cwd"] else ""
+        if x["sessionId"] == me or not (cwd == proj or cwd.startswith(proj + os.sep)):
+            continue
+        out.append({"session": x["sessionId"], "name": x.get("name") or "", "cwd": cwd, "status": x.get("status") or "",
+                    "task": doing.get(x["sessionId"]) or doing.get(x.get("name"))})
+    return sorted(out, key=lambda e: (e["name"], e["session"]))
+
+
+def entry_sessions_text(project, rows, me=None):
+    """What `board entry-sessions` prints: who else is in the project, and what that means for its entry."""
+    if not rows:
+        return ("项目 %s 里没有别的对话在运行%s。常驻入口可以关：请用户自己运行 tmux kill-session，或者在本会话收尾前当场关；"
+                "不要在后台延时关。" % (project, "（本会话除外）" if me else ""))
+    lines = ["项目 %s 里还有 %d 个对话在运行，常驻入口不要关（关了它们会一起断）：" % (project, len(rows))]
+    for e in rows:
+        lines.append("- 「%s」（%s，%s）%s%s" % (e["name"] or "没有名字", e["session"][:8], {"busy": "正在干活", "idle": "闲着"}.get(e["status"], e["status"] or "状态不明"),
+                                              "在做任务卡 %s" % e["task"] if e["task"] else "没有挂在进行中的任务卡上",
+                                              "，目录 %s" % e["cwd"] if os.path.basename(e["cwd"]) != project else ""))
+    lines.append("写一条待办问用户，列出这些对话的名字和各自在做什么；用户说可以之后再关。")
+    if not me:
+        lines.append("（没有给本会话的 id，上面的列表可能包含本会话：加 --session <本会话 id>。）")
+    return "\n".join(lines)
+
+
 # ------------------------------------------------------------------ end-of-turn check (Stop hook)
 # Stop fires at the end of every turn, not only when a session is done, so the check looks at what the turn
 # left behind: a task card moved on with the handoff of an earlier session, or work done with an untouched card;
@@ -1379,6 +1421,10 @@ def main(argv=None):
     tp = sub.add_parser("task-stop", help="stop the session of one task card")
     tp.add_argument("project")
     tp.add_argument("task")
+    es = sub.add_parser("entry-sessions", help="the other conversations alive in this project (look before closing its entry)")
+    es.add_argument("dir", nargs="?", default=".")
+    es.add_argument("--session", help="this conversation's id, left out of the list (default: $%s)" % SESSION_ENV)
+    es.add_argument("--json", action="store_true")
     dp = sub.add_parser("dispatch", help="start a session for replies marked 直接处理; start cards marked start: auto")
     dp.add_argument("--dry-run", action="store_true")
     sv = sub.add_parser("serve", help="start and stop the services task sessions asked for (board/services/)")
@@ -1421,14 +1467,19 @@ def main(argv=None):
             print("%s 起在等 · %s · %s · %s" % (r.get("since"), "/".join(x for x in (r.get("project"), r.get("task")) if x) or r.get("cwd"),
                                              r.get("what") or r.get("message") or "?", r.get("session", "")[:8]))
         return 0
-    if a.cmd in ("task-begin", "task-start", "task-stop", "dispatch"):
+    if a.cmd in ("task-begin", "task-start", "task-stop", "dispatch", "entry-sessions"):
         cfg = load_config()
         try:
-            if a.cmd == "task-begin":
+            if a.cmd in ("task-begin", "entry-sessions"):
                 root, here = os.path.realpath(cfg["root"]), os.path.realpath(a.dir)
                 project = here[len(root) + 1:].split(os.sep)[0] if here.startswith(root + os.sep) else ""
                 if not (P.valid_name(project) and os.path.isfile(os.path.join(root, project, "board", "project.json"))):
                     raise TaskError("%s 不在任何项目里（%s 下面带 board/project.json 的目录）" % (here, root))
+            if a.cmd == "entry-sessions":
+                me = a.session or os.environ.get(SESSION_ENV)
+                rows = entry_sessions(root, project, live_sessions(), me=me)
+                print(json.dumps(rows, ensure_ascii=False) if a.json else entry_sessions_text(project, rows, me))
+            elif a.cmd == "task-begin":
                 print(task_begin(root, project, a.task, session_id=a.session)["steps"])
             elif a.cmd == "task-start":
                 x = task_start(cfg["root"], a.project, a.task, model=a.model)

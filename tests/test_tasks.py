@@ -352,6 +352,55 @@ class Relay(Base):
         self.assertEqual([x.get("session") for x in T.relay(self.root, run=elsewhere, live=[])], ["task-proj-next"])
 
 
+class EntrySessions(Base):
+    """board entry-sessions: who else is in the project, before its standing entry is closed (2026-12-07: an
+    entry was closed under two conversations that were working)."""
+    ME = "11111111-0000-0000-0000-00000000000a"
+
+    def row(self, sid, name, cwd, status="idle"):
+        return {"sessionId": sid, "name": name, "cwd": cwd, "status": status, "kind": "interactive", "pid": 1}
+
+    def test_who_else_is_in_the_project(self):
+        other = os.path.join(self.root, "proj-two")
+        os.makedirs(os.path.join(other, "board"))
+        with open(os.path.join(other, "board", "project.json"), "w") as f:
+            json.dump({"title": "two"}, f)
+        wt = os.path.join(self.proj, ".worktrees", "code-a")
+        os.makedirs(wt)
+        self.card("write", "写作", "进行中", sessions="proj-b2")
+        live = [self.row(self.ME, "proj-me", self.proj), self.row("b" * 8 + "-2", "proj-b2", self.proj, "busy"),
+                self.row("c" * 8 + "-3", "smoke", wt), self.row("d" * 8 + "-4", "two-1", other), self.row("e" * 8 + "-5", "desk", self.tmp)]
+        rows = T.entry_sessions(self.root, "proj", live, me=self.ME)
+        self.assertEqual([(e["name"], e["status"], e["task"]) for e in rows], [("proj-b2", "busy", "write"), ("smoke", "idle", None)])   # the worktree too; not proj-two, not me
+        text = T.entry_sessions_text("proj", rows, self.ME)
+        self.assertIn("还有 2 个对话在运行，常驻入口不要关", text)
+        self.assertIn("「proj-b2」（bbbbbbbb，正在干活）在做任务卡 write", text)
+        self.assertIn("「smoke」（cccccccc，闲着）没有挂在进行中的任务卡上，目录 %s" % os.path.realpath(wt), text)
+        self.assertIn("写一条待办问用户", text)
+        self.assertEqual([e["name"] for e in T.entry_sessions(self.root, "proj", live)], ["proj-b2", "proj-me", "smoke"])   # who is asking is not known: everyone
+        self.assertIn("可能包含本会话", T.entry_sessions_text("proj", rows))
+        alone = T.entry_sessions(self.root, "proj", [live[0], live[3], live[4]], me=self.ME)
+        self.assertEqual(alone, [])
+        text = T.entry_sessions_text("proj", alone, self.ME)
+        self.assertIn("没有别的对话在运行（本会话除外）", text)
+        self.assertIn("不要在后台延时关", text)
+
+    def test_not_being_able_to_tell_is_not_nobody(self):
+        with self.assertRaisesRegex(T.TaskError, "不能当成「没有别的对话」"):
+            T.entry_sessions(self.root, "proj", None, me=self.ME)
+        cfg = os.path.join(self.tmp, "config.json")
+        with open(cfg, "w") as f:   # a claude that cannot list sessions: the command fails instead of saying "nobody"
+            json.dump({"projects_root": self.root, "servers": [], "claude_bin": "/bin/false"}, f)
+        p = subprocess.run([sys.executable, os.path.join(os.path.dirname(HERE), "skill", "research-board", "scripts", "boardtool.py"), "entry-sessions"],
+                           cwd=self.proj, capture_output=True, text=True, timeout=60, env=dict(os.environ, RESEARCH_BOARD_CONFIG=cfg, HOME=self.tmp))
+        self.assertEqual((p.returncode, p.stdout), (1, ""))
+        self.assertIn("读不到本机的会话列表", p.stderr)
+        p = subprocess.run([sys.executable, os.path.join(os.path.dirname(HERE), "skill", "research-board", "scripts", "boardtool.py"), "entry-sessions", self.tmp],
+                           capture_output=True, text=True, timeout=60, env=dict(os.environ, RESEARCH_BOARD_CONFIG=cfg, HOME=self.tmp))
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("不在任何项目里", p.stderr)
+
+
 class Dispatch(Base):
     def answer(self, rid, mode=None, at="2026-11-24T01:00:00Z"):
         with open(os.path.join(self.board, "answers.jsonl"), "a") as f:

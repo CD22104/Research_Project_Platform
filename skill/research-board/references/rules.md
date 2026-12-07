@@ -177,3 +177,8 @@
 - 文档：`references/board-format.md`「核心实验在计划中、进行中时，正文要有一节」「程序先查三项」
 - 代码：`scripts/claims.py` 的 `plan_problems`、`attempt_review`；`platform/server.py` 的 `review_gate`
 - 测试：`tests/test_claims.py` 的 `test_the_plan_before_the_runs`、`test_the_review_before_a_success`；`tests/test_server.py` 的 `test_7_a_core_attempt_is_not_called_a_success_past_a_failed_review`
+
+### R35 关常驻入口前先看项目里有没有别的对话，不在后台延时关
+- 文档：`references/close-or-pause-project.md`「有别的对话：不关入口」「不要在后台延时关入口」「用户没有明说「项目」时，先问是哪一件」
+- 代码：`scripts/boardtool.py` 的 `entry_sessions`
+- 测试：`tests/test_tasks.py` 的 `test_who_else_is_in_the_project`、`test_not_being_able_to_tell_is_not_nobody`
