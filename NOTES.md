@@ -1,7 +1,7 @@
 # 控制台开发：交接
 
 ## ▶ 下一个会话从这里开始（2026-12-01）
-**现在的状态**：试点反馈的改动做完了，**新 skill（95a64cf4…）等用户运行分发脚本**，见下面「试点反馈」。在这之前：「问题树、结论卡、图表、节点复核」四批都做完并**上线了**（2026-12-01）。需求原文：`~/desk/requests/2026-11-30-question-tree-claims-charts.md`。
+**现在的状态**（2026-12-07 晚）：又做完三件（每个项目 6 个任务会话、版本存档、结束项目的流程），和 12-01 的试点反馈合成一版。**新 skill `16e7221d9e4f82ba71f0d9805c4b7d43a324bd666ad0a92a0274a74d0fa35685`（来自 3f692bd）等分发**，版本号已发给研究服务台，由它和新的全局规则（`~/desk/rules/CLAUDE.2026-12-02-draft.md`）一起给用户看对照、一起分发；6 台装的还是 9550b984…。95a64cf4 不再单独分发。控制台 12-07 21:30 重启，跑的是 3f692bd 的代码；boardrun 从 b62f2bf 之后没改，不用再发布。详见下面「12-07 的三件」和「试点反馈」。在这之前：「问题树、结论卡、图表、节点复核」四批都做完并**上线了**（2026-12-01）。
 - 提交 62d488a…3d80c6f（测试 302 个全过）。远程 master 在 ba5cc49；之后的提交（3a9fb8b 起）还在本地，要用户运行 `bash ~/desk/tools/push-with-github-token.sh ~/gpu-board` 才推得上去。
 - skill `9550b98415328754a3108d800b3a489048226e2fa6e6b08a4ae3bdfbce5d9837`（来自 3d80c6f）：用户 12-01 在这个对话里同意并运行了分发脚本；我逐台核对过 6 台（版本、每个文件对清单、skills 目录里只有它）。钩子、配置、crontab 没动。
 - boardrun 已发布到共享盘（SOURCE.txt 写 f802824，内容和 3d80c6f 的 skill 里那份相同）。新运行的记录带 `boardrun: 2`。
@@ -14,10 +14,25 @@
 3. `~/desk/CLAUDE.md` 里记的 skill 当前版本我改成了 9550b984…（分发是在这个对话里做的，研究服务台的对话不知道）。
 4. monitor-bench 有 82 个旧运行的 `run.json` 在结束约 13 小时后被改过；旧记录不会被报，新运行（`boardrun: 2`）再这样改会被报。
 
-### 试点反馈：做完了，等分发（2026-12-01 晚）
+### 12-07 的三件（都由研究服务台转来，用户在这个对话里选的方案；提交 cbd1fb7、d53f554、3f692bd，测试 336 个全过）
+**测试要知道的**：规矩清单 R15、R32 引用了新全局规则的两句。新规则装到 a100 之前，直接跑 `tests/test_rules.py` 会报这两句找不到；用 `RESEARCH_BOARD_GLOBAL_RULES=$HOME/desk/rules/CLAUDE.2026-12-02-draft.md` 对着草稿核对（全套 336 个就是这样跑过的）。新规则分发后这个变量就不用了。
+- **每个项目 6 个任务会话**（用户 12-02 定：不设所有项目合计的上限；选方案 A）。`boardtool.session_project`：会话名 `task-<项目>-<任务>` 里项目名和任务名都有连字符，所以先按任务卡对，卡不在了取能对上的最长项目名；认不出项目的会话不算进任何项目。`busy_in` 给一个项目的会话。`_check_start` 只比本项目；`dispatch` 遇到满的项目跳过、继续下一个（以前是合计满了整轮停）。处理回复的会话照旧算进本项目。配置项名字和默认值不变。研究服务台为了不卡住 monitor-bench 把 6 台配置临时调成了 24，上线时由它改回 6。
+- **结束项目的流程**（起因：12-07 一个会话把「你先归档吧」当成归档项目，用延时的后台命令关了入口，同一入口下两个正在干活的对话一起断了）。`board entry-sessions`（`entry_sessions`、`entry_sessions_text`）：列出工作目录在本项目里（含 worktree）、还活着、不是本会话的对话，以及各自挂在哪张进行中的卡上；读不到会话列表时报错，不当成「没有别的对话」。`close-or-pause-project.md`：先分清是归档对话、存档版本还是结束项目，没明说「项目」就问；关入口前先看这条命令，有别的对话就写待办问用户；不在后台延时关。规矩 R35。研究服务台另外改了 `~/bin/rc-loop`（入口重启后一律回服务模式）、加了 `~/bin/rc-reattach`；skill 里没有提到这些的地方。
+- **版本存档**（monitor-bench 从 v0 转到 v1 后提的；用户选：由用户在控制台点，文档可以自己写 `version` 和 `status: 过期`）。
+  - `scripts/versions.py`（新，纯函数）：`version_of` 顺着已有的链接算一条记录属于哪个版本，`annotate` 在扫描时给文档、图解、支线、尝试、子问题、结论卡写上 `version`；`archived_versions(d)` 读 `d["version_marks"]`，去掉当前版本和不存在的版本。`projects.read_version_marks` 读 `marks.jsonl` 里带 `version` 的行。
+  - 是否存档在每次请求时现算，不存进扫描结果：用户点完马上生效（`ProjectCache.reload` 多读一份 `version_marks`）。只有记录检查（`checks`）是扫描时算的，点完要等下一轮扫描（一分钟内）才少掉那两条。
+  - `claims.stale_ids` 现在不含存档版本的卡，记录检查、事实包、首页「上次看过之后」、今天页都用它；卡上的过期原因（`c["stale"]`）照样留着。`question_states(…, archived=)` 多一种状态「存档」，有卡等确认或有异议时不盖掉。
+  - `server.post_mark` 多认 `{"project", "version", "mark": "存档" | null}`，当前版本返回 409。
+  - 页面：`archSet`、`isArch`、`archTag`（app.js）。文档页把存档版本的文档和 `status: 过期` 的文档折叠在列表最后（`details.fold`，带 id 所以刷新后保持展开），不算进未看；问题树、首页地图同样折叠；版本页有开关（按钮用 `data-vmark`，不能用 `data-mark`，那个是文档标记的处理）。`ensureDetail` 的重画条件加了 `archived_versions`，漏了它点完按钮页面不变。
+  - 和给用户的签名不同的地方：`archived_versions` 的参数是扫描结果 `d`（要知道当前版本和有哪些版本），不是 `marks.jsonl` 的行；逻辑放在新文件 `versions.py`，`projects` 里转出同名函数。
+  - 用 monitor-bench 记录的副本试过：29 篇文档里 12 篇算到 v0、17 篇算不出（要项目会话按篇标 `version` 或 `status`）；v0 存档后两张卡不再被提醒，记录检查从 2 条变 0 条，5 个子问题显示「存档」。真实项目里还没有人点存档。
+  - 没做：实验页的流程图不折叠存档版本的节点（只在版本页有标记）；论文清单不跟版本。
+- 测试夹具：`treefix.make_versioned`（v0 转 v1、确认过的卡过期了的项目）、`treefix.set_aside`。
+
+### 试点反馈：做完了，和 12-07 的三件一起等分发（2026-12-01 晚）
 原文：`/shared/ssd/dchen/monitor-bench/board/docs/2026-12-01-console-feedback.md`（10 条）。项目会话 monitor-bench2 发不了消息过来，用户让它写成文档；我用 SendMessage 回过它当时能答的几条。用户选了：小改动照建议做，第 6、7、8 条都选 A，第 3、5 条先放着；签名和关键测试用户确认过（「做吧」）。
 - 提交 cc73e49（小改动）、62a74cf（数据集声明、补录）、b62f2bf（图跨测试集），测试 315 个全过，都只在本地（远程 master 在 ba5cc49）。
-- **skill 新版本 `95a64cf4b405709aeede305614712fc924cd6734f9a48ce6c3f4a81ab25fe3a3`（来自 b62f2bf），还没分发**；6 台装的还是 9550b984…。钩子、配置、crontab 不用动。分发命令：`bash ~/desk/rules/distribute-skill.sh b62f2bf 95a64cf4b405709aeede305614712fc924cd6734f9a48ce6c3f4a81ab25fe3a3 9550b98415328754a3108d800b3a489048226e2fa6e6b08a4ae3bdfbce5d9837 ~/desk/rules/research-board.config.json`，用户运行，之后逐台核对，并把 `~/desk/CLAUDE.md` 里记的版本改掉。
+- skill 当时的版本是 95a64cf4…（来自 b62f2bf），**没有单独分发，已并进 16e7221d…**，下面这条分发命令作废；6 台装的还是 9550b984…。钩子、配置、crontab 不用动。分发命令：`bash ~/desk/rules/distribute-skill.sh b62f2bf 95a64cf4b405709aeede305614712fc924cd6734f9a48ce6c3f4a81ab25fe3a3 9550b98415328754a3108d800b3a489048226e2fa6e6b08a4ae3bdfbce5d9837 ~/desk/rules/research-board.config.json`，用户运行，之后逐台核对，并把 `~/desk/CLAUDE.md` 里记的版本改掉。
 - 已经生效的：控制台 21:09 重启，跑的是新代码；boardrun 已发布到共享盘（SOURCE.txt 写 b62f2bf）。先发布 boardrun 再分发 skill 是有意的：新参数向后兼容，反过来的话文档会提到还不能用的参数。核对过：各台装的旧版记录检查读得了带 `datasets`、`backfill`、`samples_dropped` 的运行记录，不多报。
 - 用 monitor-bench 记录的副本对照过改动前后：135 个运行，记录检查条数不变，卡 `sonnet-fa-label-share` 的七项检查和图上的数一样；「Sonnet 5.5」不再被报；页面上对照那格的标签是「correct50（对照）」。
 
