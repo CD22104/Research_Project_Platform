@@ -32,7 +32,7 @@ def _path(p):
 def load(path=None):
     """The validated configuration with defaults filled in and paths expanded:
     {"projects_root", "shared_dir", "tools_dir", "state_dir", "servers": [{"name", "host"}], "home_server",
-     "claude_bin", "secrets_dir", "max_task_sessions", "console": {...}, "sessions": {...}, "path",
+     "claude_bin", "secrets_dir", "max_task_sessions" (task sessions at once in one project), "console": {...}, "sessions": {...}, "path",
      "services": {template name: {"command", "health", "ports": [first, last], "servers": [names] or None}} (board serve)}."""
     path = os.path.expanduser(path) if path else config_path()
     hint = "照仓库里的 config.example.json 写一份（或者用环境变量 %s 指到它）" % ENV

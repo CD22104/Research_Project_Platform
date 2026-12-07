@@ -789,7 +789,7 @@ def hook_waiting(root, clear=False, now=None):
 
 
 # ------------------------------------------------------------------ task sessions and the dispatcher
-MAX_SESSIONS = 4                  # task and reply sessions running at once, all projects together (config: max_task_sessions)
+MAX_SESSIONS = 4                  # task and reply sessions running at once in one project; no limit over all projects (config: max_task_sessions)
 CODE_KINDS = ("执行", "调试")       # task kinds that change code: one at a time per project, in a worktree
 STARTABLE = ("待开始", "可以继续", "进行中")
 CLAUDE = os.path.expanduser("~/.local/bin/claude")   # config: claude_bin
@@ -909,9 +909,36 @@ def busy_tasks(root, tmux_names, live):
     return busy
 
 
+def session_project(key, cards, projects):
+    """The project a counted session belongs to, or None when it cannot be told.
+
+    key       "reply-<project>" or "task-<project>-<task>" (a key of busy_tasks)
+    cards     {(project, task id): front matter} (_task_cards)
+    projects  the names of the projects under the root
+    Project names and task ids both contain hyphens, so the name alone does not say where one ends: a card
+    whose session has this name decides; without one (a session whose card is gone), the longest project name
+    the key starts with. A session of no known project belongs to none and counts against none."""
+    m = SESSION_RE.match(key)
+    if not m:
+        return None
+    if m.group(1) == "reply":
+        return m.group(2) if m.group(2) in projects else None
+    owners = sorted((proj for (proj, task) in cards if task_session_name(proj, task) == key), key=len, reverse=True)
+    if owners:
+        return owners[0]
+    fits = sorted((p for p in projects if m.group(2).startswith(p + "-")), key=len, reverse=True)
+    return fits[0] if fits else None
+
+
+def busy_in(busy, project, cards, projects):
+    """The counted sessions (keys of busy_tasks) that belong to one project, sorted: what its limit is compared with."""
+    return sorted(k for k in busy if session_project(k, cards, projects) == project)
+
+
 def _check_start(root, project, task, meta, busy, session_id=None):
-    """Raise TaskError when this card must not start now: its status, another session on it, the limit of
-    MAX_SESSIONS, or another code card being worked on in the same project. Shared by task_start and task_begin."""
+    """Raise TaskError when this card must not start now: its status, another session on it, the project's limit
+    of MAX_SESSIONS, or another code card being worked on in the same project. Other projects' sessions do not
+    count. Shared by task_start and task_begin."""
     board = os.path.join(root, project, "board")
     if meta.get("status") not in STARTABLE:
         raise TaskError("任务卡的状态是「%s」，只有 %s 的卡能开工" % (meta.get("status"), " / ".join(STARTABLE)))
@@ -921,9 +948,10 @@ def _check_start(root, project, task, meta, busy, session_id=None):
         raise TaskError("这张卡的会话已经在运行（tmux %s）；在 App 里点「%s·%s」接着说" % (me, project, task))
     if others:
         raise TaskError("这张卡已经有对话在做：%s。在那个对话里接着说，或者先结束它" % "、".join(e["label"] for e in others))
-    running = sorted(k for k in busy if k != me)
+    cards, projects = _task_cards(root), [name for name, _ in projects_under(root)]
+    running = [k for k in busy_in(busy, project, cards, projects) if k != me]
     if len(running) >= MAX_SESSIONS:
-        raise TaskError("已经有 %d 个任务会话在运行（上限 %d）：%s。先等一个结束，或者 board task-stop 停掉一个"
+        raise TaskError("这个项目已经有 %d 个任务会话在运行（每个项目上限 %d）：%s。先等一个结束，或者 board task-stop 停掉一个"
                         % (len(running), MAX_SESSIONS, "、".join(running)))
     if meta.get("kind") in CODE_KINDS:
         code = []
@@ -1062,14 +1090,15 @@ def task_stop(project, task, run=subprocess.run):
 
 def dispatch(root, state_path, now, run=subprocess.run, dry_run=False, live=None):
     """Start one headless session per project for replies the user marked 直接处理 and no session has taken yet.
-    A reply is taken once (state_path remembers it); at most MAX_SESSIONS sessions run at once. -> [started]"""
+    A reply is taken once (state_path remembers it). A project that already has MAX_SESSIONS sessions is passed
+    over this round; the other projects are still served. -> [started]"""
     try:
         with open(state_path, encoding="utf-8") as f:
             taken = json.load(f).get("taken") or {}
     except (OSError, ValueError):
         taken = {}
     names = tmux_sessions(run)
-    running = None  # counted (busy_tasks) only when there is something to start
+    busy = None  # counted (busy_tasks) only when there is something to start
     started = []
     for name, board in projects_under(root):
         d = P.scan_project(board)
@@ -1077,11 +1106,11 @@ def dispatch(root, state_path, now, run=subprocess.run, dry_run=False, live=None
                 if (d["answers"][rid].get("mode") == "直接处理") and taken.get("%s/%s" % (name, rid)) != d["answers"][rid].get("at")]
         if not want or "reply-" + name in names:
             continue
-        if running is None:
+        if busy is None:
             live = (live_sessions() or []) if live is None else live
-            running = len(busy_tasks(root, names, live))
-        if running >= MAX_SESSIONS:
-            break
+            busy, cards, known = busy_tasks(root, names, live), _task_cards(root), [n for n, _ in projects_under(root)]
+        if len(busy_in(busy, name, cards, known)) >= MAX_SESSIONS:
+            continue   # this project is full; the next one may not be
         prompt = ("处理回复：只处理用户在控制台勾了「直接处理」的这几条：%s。按 %s 的「处理回复」做："
                   "每条先在 todos.jsonl 追加一行 state: 已领取，做完写 done 和 result；回复有歧义或和现状冲突时不要猜，"
                   "写 state: 受阻 和原因，并留一条待办问用户。其他回复不要动。" % ("、".join(want), FORMAT))
@@ -1096,7 +1125,6 @@ def dispatch(root, state_path, now, run=subprocess.run, dry_run=False, live=None
         if p.returncode != 0:
             started[-1]["error"] = (p.stderr or p.stdout).strip()[-200:]
             continue
-        running += 1
         for rid in want:
             taken["%s/%s" % (name, rid)] = d["answers"][rid].get("at")
     if not dry_run:
@@ -1107,7 +1135,7 @@ def dispatch(root, state_path, now, run=subprocess.run, dry_run=False, live=None
 
 def relay(root, run=subprocess.run, live=None):
     """Cards marked start: auto (the project session wrote it after asking the user) that are 待开始 and whose
-    after-cards are all 完成 are started in the background (task_start, so the limit of task sessions holds; one
+    after-cards are all 完成 are started in the background (task_start, so each project's limit of task sessions holds; one
     whose session already runs is left alone). -> [{"project", "task", "session" or "error"}]"""
     cards = _task_cards(root)
     ready = [(proj, task) for (proj, task), meta in sorted(cards.items())

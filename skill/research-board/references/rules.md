@@ -78,10 +78,10 @@
 - 测试：`tests/test_boardrun.py` 的 `test_no_expectation_is_refused_with_the_steps`、`test_a_skip_needs_a_reason`、`test_record_check_tells_before_the_run`
 
 ### R15 任务会话的上限
-- 来源：全局规则「所有项目合计同时最多 6 个任务会话」
-- 文档：`references/task-sessions.md`「所有项目合计同时最多」
-- 代码：`scripts/boardtool.py` 的 `_check_start`、`busy_tasks`
-- 测试：`tests/test_tasks.py` 的 `test_5_limit_counts_every_kind_of_session_once`
+- 来源：全局规则「每个项目同时最多 6 个任务会话（不设所有项目合计的上限）」
+- 文档：`references/task-sessions.md`「每个项目同时最多」「不设所有项目合计的上限」
+- 代码：`scripts/boardtool.py` 的 `_check_start`、`busy_tasks`、`busy_in`、`session_project`
+- 测试：`tests/test_tasks.py` 的 `test_5_limit_counts_every_kind_of_session_once`、`test_5b_projects_whose_names_start_alike`、`test_a_full_project_does_not_stop_the_others`
 
 ### R16 同一个项目同时只有一个会话改代码，在 worktree 里改
 - 来源：全局规则「同一个项目同时只有一个会话改代码，且在自己的 worktree 里改」
@@ -162,8 +162,9 @@
 - 代码：`scripts/claims.py` 的 `bare_numbers`、`check_sample`、`claim_review`
 - 测试：`tests/test_claims.py` 的 `test_numbers_must_come_from_the_evidence_runs`、`test_a_sample_is_compared_with_the_row_the_run_kept`、`test_a_sample_that_differs_from_the_run_fails_the_review_and_is_reported`
 
-### R32 写了图表说明的图要有对照组和误差范围，数从运行记录实时算
-- 文档：`references/board-format.md`「图里必须有对照组和误差范围」「误差范围不用写，程序算」
+### R32 汇报结果时总体图表和具体数据都给；图要有对照组和误差范围，数从运行记录实时算
+- 来源：全局规则「汇报结果时，总体图表和具体数据都要呈现」
+- 文档：`references/brief-and-map.md`「汇报结果时，总体图表和具体数据都要给」；`references/board-format.md`「图里必须有对照组和误差范围」「误差范围不用写，程序算」
 - 代码：`scripts/charts.py` 的 `chart_data`、`rule_problems`
 - 测试：`tests/test_charts.py` 的 `test_no_range_and_no_control_group_are_said`、`test_runs_in_a_cell_give_their_mean_and_range`；`tests/test_claims.py` 的 `test_chart`
 

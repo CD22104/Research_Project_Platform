@@ -82,6 +82,9 @@ class Checklist(unittest.TestCase):
         with open(RULES, encoding="utf-8") as f:
             text = f.read()
         self.assertGreaterEqual(len(entries(text)), 25)
+        # the global rules to check the quoted sentences against: this machine's, or a draft that is about to be
+        # distributed with this version of the skill (RESEARCH_BOARD_GLOBAL_RULES=<file>)
+        GLOBAL = os.environ.get("RESEARCH_BOARD_GLOBAL_RULES") or globals()["GLOBAL"]
         g = GLOBAL if os.path.isfile(GLOBAL) else os.path.join(REPO, "no-global-rules-here")
         problems = verify(text, SKILL, REPO, g)
         self.assertEqual(problems, [], "\n".join(problems))

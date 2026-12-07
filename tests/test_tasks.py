@@ -113,9 +113,11 @@ class TaskStart(Base):
             T.task_start(self.root, "proj", "done", run=tm, live=[])
         with self.assertRaisesRegex(T.TaskError, "没有任务卡"):
             T.task_start(self.root, "proj", "ghost", run=tm, live=[])
-        full = FakeTmux(["task-x-1", "task-y-2", "reply-z", "task-w-3", "gpuboard"])
-        with self.assertRaisesRegex(T.TaskError, "已经有 4 个任务会话在运行"):
+        full = FakeTmux(["task-proj-old1", "task-proj-old2", "reply-proj", "task-proj-old3", "task-x-1", "gpuboard"])   # sessions whose cards are gone still count
+        with self.assertRaisesRegex(T.TaskError, "这个项目已经有 4 个任务会话在运行（每个项目上限 4）：reply-proj、task-proj-old1、task-proj-old2、task-proj-old3。"):
             T.task_start(self.root, "proj", "write", run=full, live=[])
+        elsewhere = FakeTmux(["task-x-1", "task-y-2", "reply-z", "task-w-3", "task-x-5", "gpuboard"])   # other projects, or none: not this project's
+        T.task_start(self.root, "proj", "write", run=elsewhere, live=[])
         self.assertEqual(T.task_stop("proj", "write", run=tm), "task-proj-write")
         with self.assertRaises(T.TaskError):
             T.task_stop("proj", "write", run=tm)
@@ -162,24 +164,56 @@ class TaskBegin(Base):
         self.begin("write", live=self.live(self.OTHER))                           # writing can run beside it
         self.begin("code-a", live=[])                                             # that conversation is gone
 
+    def other_project(self, name):
+        board = os.path.join(self.root, name, "board")
+        os.makedirs(os.path.join(board, "tasks"))
+        with open(os.path.join(board, "project.json"), "w") as f:
+            json.dump({"title": name}, f)
+        return board
+
     def test_5_limit_counts_every_kind_of_session_once(self):
-        q = os.path.join(self.root, "q", "board")
-        os.makedirs(os.path.join(q, "tasks"))
-        with open(os.path.join(q, "project.json"), "w") as f:
-            json.dump({"title": "q"}, f)
+        q = self.other_project("q")
         s1, s2 = "33333333-0000-0000-0000-000000000001", "33333333-0000-0000-0000-000000000002"
         self.card("q1", "分析", "进行中", sessions=s1, board=q)
         self.card("q2", "分析", "进行中", sessions=s2, board=q)
         self.card("q3", "分析", "完成", sessions=self.OTHER, board=q)                  # finished: its idle conversation does not count
+        self.card("q4", "分析", "待开始", board=q)
         self.card("write", "写作", "进行中")
-        tmux = ["task-proj-write", "reply-q"]
+        tmux = ["task-proj-write", "reply-q", "task-q-old"]
         live = self.live(s1, s2, self.OTHER) + self.live("44444444-0000-0000-0000-000000000004", name="proj·write")  # task-start's session, seen twice
-        self.assertEqual(sorted(T.busy_tasks(self.root, tmux, live)), ["reply-q", "task-proj-write", "task-q-q1", "task-q-q2"])
-        with self.assertRaisesRegex(T.TaskError, "已经有 4 个任务会话在运行（上限 4）"):
-            self.begin("code-a", live=live, tmux=tmux)
-        with self.assertRaisesRegex(T.TaskError, "已经有 4 个任务会话在运行"):           # task-start counts the same way
-            T.task_start(self.root, "proj", "code-a", run=FakeTmux(tmux), live=live)
-        self.begin("code-a", live=[x for x in live if x["sessionId"] != s2], tmux=tmux)
+        busy = T.busy_tasks(self.root, tmux, live)
+        self.assertEqual(sorted(busy), ["reply-q", "task-proj-write", "task-q-old", "task-q-q1", "task-q-q2"])
+        cards, projects = T._task_cards(self.root), ["proj", "q"]
+        self.assertEqual(T.busy_in(busy, "q", cards, projects), ["reply-q", "task-q-old", "task-q-q1", "task-q-q2"])   # every kind, once
+        self.assertEqual(T.busy_in(busy, "proj", cards, projects), ["task-proj-write"])
+        with self.assertRaisesRegex(T.TaskError, "这个项目已经有 4 个任务会话在运行（每个项目上限 4）：reply-q、task-q-old、task-q-q1、task-q-q2。"):
+            T.task_begin(self.root, "q", "q4", session_id=self.ME, live=live, run=FakeTmux(tmux))
+        with self.assertRaisesRegex(T.TaskError, "这个项目已经有 4 个任务会话在运行"):   # task-start counts the same way
+            T.task_start(self.root, "q", "q4", run=FakeTmux(tmux), live=live)
+        self.begin("code-a", live=live, tmux=tmux)                                      # q is full; proj has one and goes on
+        T.task_begin(self.root, "q", "q4", session_id=self.ME, live=[x for x in live if x["sessionId"] != s2], run=FakeTmux(tmux))
+
+    def test_5b_projects_whose_names_start_alike(self):
+        lab, wt = self.other_project("lab"), self.other_project("lab-wt")
+        self.card("x", "执行", "进行中", scope="[src/]", board=wt)
+        self.card("wt-y", "写作", "待开始", board=lab)
+        self.card("code", "执行", "待开始", board=lab)
+        cards, projects = T._task_cards(self.root), ["lab", "lab-wt", "proj"]
+        P = lambda key: T.session_project(key, cards, projects)
+        self.assertEqual(P("task-lab-wt-x"), "lab-wt")                                  # the card says whose it is
+        self.assertEqual(P("task-lab-wt-y"), "lab")                                     # lab's card "wt-y", not a card of lab-wt
+        self.assertEqual(P("task-lab-wt-gone"), "lab-wt")                               # no card: the longest project name
+        self.assertEqual((P("reply-lab"), P("reply-lab-wt")), ("lab", "lab-wt"))
+        self.assertEqual((P("task-nowhere-x"), P("reply-nowhere"), P("gpuboard")), (None, None, None))
+        busy = T.busy_tasks(self.root, ["task-lab-wt-x", "task-nowhere-x", "reply-nowhere"], [])
+        self.assertEqual((T.busy_in(busy, "lab", cards, projects), T.busy_in(busy, "lab-wt", cards, projects)), ([], ["task-lab-wt-x"]))
+        self.assertEqual(sum(len(T.busy_in(busy, p, cards, projects)) for p in projects), 1)   # a session of no known project counts nowhere
+        for init in (lab,):
+            git(os.path.dirname(init), "init", "-q")
+            git(os.path.dirname(init), "add", ".")
+            git(os.path.dirname(init), "commit", "-q", "-m", "x")
+        x = T.task_start(self.root, "lab", "code", run=FakeTmux(["task-lab-wt-x"]), live=[])   # lab-wt's code card is not lab's
+        self.assertEqual(x["session"], "task-lab-code")
 
     def test_6_a_card_has_one_conversation(self):
         self.card("write", "写作", "进行中", sessions=self.OTHER)
@@ -310,10 +344,12 @@ class Relay(Base):
     def test_the_limit_holds(self):
         self.card("write", "写作", "完成")
         self.auto("next", "write")
-        full = FakeTmux(["task-a-1", "task-b-2", "task-c-3", "reply-d"])
+        full = FakeTmux(["task-proj-a", "task-proj-b", "task-proj-c", "reply-proj"])
         [x] = T.relay(self.root, run=full, live=[])
-        self.assertIn("已经有 4 个任务会话在运行（上限 4）", x["error"])
+        self.assertIn("这个项目已经有 4 个任务会话在运行（每个项目上限 4）", x["error"])
         self.assertEqual(len(full.started), 0)
+        elsewhere = FakeTmux(["task-a-1", "task-b-2", "task-c-3", "reply-d"])           # full somewhere else: not here
+        self.assertEqual([x.get("session") for x in T.relay(self.root, run=elsewhere, live=[])], ["task-proj-next"])
 
 
 class Dispatch(Base):
@@ -347,11 +383,28 @@ class Dispatch(Base):
             f.write(json.dumps({"id": "t1", "text": "q", "done": None}) + "\n")
         self.answer("t1", "直接处理")
         state = os.path.join(self.tmp, "state", "dispatch.json")
-        full = FakeTmux(["task-a-1", "task-b-2", "task-c-3", "task-d-4"])
-        self.assertEqual(T.dispatch(self.root, state, 0, run=full, live=[]), [])                # at the limit
+        full = FakeTmux(["task-proj-1", "task-proj-2", "task-proj-3", "task-proj-4"])
+        self.assertEqual(T.dispatch(self.root, state, 0, run=full, live=[]), [])                # this project is at its limit
         tm = FakeTmux()
         self.assertEqual(len(T.dispatch(self.root, state, 0, run=tm, dry_run=True, live=[])), 1)
         self.assertEqual(tm.started, [])
+        elsewhere = FakeTmux(["task-a-1", "task-b-2", "task-c-3", "task-d-4"])           # other projects' sessions do not hold it back
+        self.assertEqual(len(T.dispatch(self.root, state, 0, run=elsewhere, dry_run=True, live=[])), 1)
+
+    def test_a_full_project_does_not_stop_the_others(self):
+        aa = os.path.join(self.root, "aa", "board")                                     # sorts before proj, and is full
+        os.makedirs(aa)
+        with open(os.path.join(aa, "project.json"), "w") as f:
+            json.dump({"title": "aa"}, f)
+        for board in (aa, self.board):
+            with open(os.path.join(board, "todos.jsonl"), "w") as f:
+                f.write(json.dumps({"id": "t1", "text": "q", "done": None}) + "\n")
+            with open(os.path.join(board, "answers.jsonl"), "a") as f:
+                f.write(json.dumps({"id": "t1", "answer": "好", "text": "", "at": "2026-11-24T01:00:00Z", "mode": "直接处理"}) + "\n")
+        tm = FakeTmux(["task-aa-1", "task-aa-2", "task-aa-3", "task-aa-4"])
+        got = T.dispatch(self.root, os.path.join(self.tmp, "state", "dispatch.json"), 0, run=tm, live=[])
+        self.assertEqual([x["project"] for x in got], ["proj"])
+        self.assertEqual([x["name"] for x in tm.started], ["reply-proj"])
 
 
 if __name__ == "__main__":
