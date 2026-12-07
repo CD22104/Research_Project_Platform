@@ -4,7 +4,7 @@
 // down; every page starts with the path back up. Drawn only for projects that have questions; nothing here writes
 // (confirming a card is a reply like any other, sent by app.js).
 
-const Q_TONE = {'已回答': 'ok', '待确认': 'todo', '有异议': 'bad', '过期': 'part', '没开始': 'other'};
+const Q_TONE = {'已回答': 'ok', '待确认': 'todo', '有异议': 'bad', '过期': 'part', '没开始': 'other', '存档': 'other'};
 const C_TONE = {'起草': 'other', '待确认': 'todo', '有异议': 'bad', '确认': 'ok', '被取代': 'off'};
 const SAMPLE_TONE = {'支持': 'ok', '反例': 'bad', '拿不准': 'todo'};
 const qPill = s => `<span class="pill t-${Q_TONE[s] || 'other'}">${esc(s)}</span>`;
@@ -135,8 +135,17 @@ function treeCard(d) {
   for (const q of T.qs) count[T.state(q.meta.id).status] = (count[T.state(q.meta.id).status] || 0) + 1;
   return `<div class="card map qtree"><h2>问题树 <span class="meta">${Object.keys(Q_TONE).filter(s => count[s]).map(s => `${s} ${count[s]}`).join(' · ')} · 每一行读到结论就可以停，点开往下看依据</span></h2><div class="pad">
     ${p.question ? `<div class="mq"><span class="k">研究问题</span>${esc(p.question)}</div>` : ''}
-    ${T.roots.map(q => questionRow(d, q, 0)).join('')}${looseAttempts(d)}</div></div>`;
+    ${T.roots.filter(q => !isArch(d, q)).map(q => questionRow(d, q, 0)).join('')}${looseAttempts(d)}${archivedQuestions(d)}</div></div>`;
 }
+// the questions of versions the user set aside: folded at the end, one block per version
+function archivedQuestions(d) {
+  const T = tree(d), roots = T.roots.filter(q => isArch(d, q));
+  return [...new Set(roots.map(q => q.version))].map(v => { const mine = roots.filter(q => q.version === v);
+    return `<details class="mpart" id="qtree-arch-${esc(v)}"><summary><span class="ptitle">${esc(archLabel(v))}</span>
+      <span class="small">${mine.length} 个问题 · 这个版本已存档：结论留着，过期了也不用再核对</span></summary>${mine.map(q => questionRow(d, q, 0)).join('')}</details>`; }).join('');
+}
+// a confirmed card whose evidence is out of date: something to act on, unless its version is set aside
+const stalePill = (d, c) => isArch(d, c) ? `<span class="pill t-other">过期（${esc(archLabel(c.version))}）</span>` : '<span class="pill t-part">过期，待复核</span>';
 
 // an attempt as a row: its 所以 when it has one, else what it set out to answer (labelled as what it is)
 // why a card's evidence is out of date, one line per reason; a newer run shows old numbers next to new ones
@@ -169,13 +178,13 @@ const attRow = (d, a, via) => { const op = a.onepager || {}, k = (op['所以'] |
     ${k ? `<div class="m2"><span class="k">${k}</span>${B.inline(op[k].text)}</div>` : ''}</div>`; };
 const cardRow = (d, c) => { const T = tree(d), rv = T.review(c.meta.id), st = T.cstate(c.meta.id);
   return `<div class="xrow"><div class="m1">${cPill(st)} <a href="${plink(d.name, 'tree', 'c:' + c.meta.id)}"><b>${esc(plainLine(T.line(c) || c.meta.id))}</b></a>
-    ${st === '确认' && (c.stale || []).length ? '<span class="pill t-part">过期，待复核</span>' : st === '被取代' || st === '确认' ? '' : reviewPill(rv)}<span class="small">依据 ${listOf(c.meta.evidence).length} 次运行 · 样本 ${(c.samples || []).length} 条</span></div></div>`; };
+    ${st === '确认' && (c.stale || []).length ? stalePill(d, c) : st === '被取代' || st === '确认' ? '' : reviewPill(rv)}<span class="small">依据 ${listOf(c.meta.evidence).length} 次运行 · 样本 ${(c.samples || []).length} 条</span></div></div>`; };
 
 function questionDetail(d, q) {
   const T = tree(d), st = T.state(q.meta.id), card = T.cById.get(st.claim), cards = T.cardsOf(q.meta.id), kids = T.kids(q.meta.id).filter(k => k !== q && !T.roots.includes(k));
   const atts = T.attemptsOf(q.meta.id), body = (q.body || '').trim();
   return `<div class="detail">${treeCrumbs(d, {q: T.pathOf(q).slice(-2, -1)[0]})}
-    <h2>${esc(q.meta.title || q.meta.id)} ${qPill(st.status)}</h2>
+    <h2>${esc(q.meta.title || q.meta.id)} ${qPill(st.status)}${archTag(d, q)}</h2>
     <div class="dmeta"><span>子问题</span><span>${esc(q.file)}</span></div>
     <div class="oneline s-${Q_TONE[st.status] || 'other'}">${card ? `${B.inline(T.line(card) || card.meta.id)} <a class="small" href="${plink(d.name, 'tree', 'c:' + card.meta.id)}">看结论卡 →</a>` : '还没有结论。'}</div>
     ${body ? `<div class="sec first"><div class="md">${refs(B.md(body), d)}</div></div>` : ''}
@@ -277,7 +286,7 @@ function claimDetail(d, c) {
   const checks = `<div class="sec"><h3>检查 <span class="faint">程序每次读取时现查，不存档</span></h3><ul class="rv">${rv.items.map(i =>
     `<li class="${i.ok ? 'ok' : 'bad'}"><span class="sym">${i.ok ? '✔' : '✗'}</span> ${esc(i.label)}${i.ok ? '' : `<div class="small">${esc(i.note)}</div>`}</li>`).join('')}</ul>
     ${(c.cannot_tell || []).map(t => `<div class="small">查不了的：${esc(t)}</div>`).join('')}</div>`;
-  const outdated = (c.stale || []).length ? `<div class="sec staleb"><h3>${st === '确认' ? '过期，待复核' : '依据过期了'} <span class="faint">程序不改这张卡；核对后由会话新写一张取代它</span></h3>${staleList(d, c, via)}</div>` : '';
+  const outdated = (c.stale || []).length ? `<div class="sec staleb"><h3>${isArch(d, c) ? `过期（${esc(archLabel(c.version))}）` : st === '确认' ? '过期，待复核' : '依据过期了'} <span class="faint">${isArch(d, c) ? '这个版本已存档：下面的变化留作记录，不用新写一张卡取代它' : '程序不改这张卡；核对后由会话新写一张取代它'}</span></h3>${staleList(d, c, via)}</div>` : '';
   const runs = T.runsOf(c), atts = T.attemptsOfCard(c);
   const evidence = `<div class="sec"><h3>依据 <span class="faint">${atts.length} 个实验 · ${runs.length} 次运行</span></h3>
     ${atts.map(a => attRow(d, a, via) + `<div class="evruns small">${runs.filter(r => !r.missing && ctx(d).attemptOf(r) === a).map(r =>
@@ -288,7 +297,7 @@ function claimDetail(d, c) {
   const samples = `<div class="sec"><h3>样本原文 <span class="faint">${(c.samples || []).length} 条 · 从运行记录原样抄来，程序逐条核对</span></h3>
     ${(c.samples || []).map(s => sampleBlock(d, c, s)).join('') || '<div class="none">还没有样本（claims/&lt;id&gt;.samples.jsonl：支持、反例、拿不准各至少一条）。</div>'}</div>`;
   return `<div class="detail">${treeCrumbs(d, {q})}
-    <h2>${B.inline(T.line(c) || id)} ${cPill(st)} ${st === '确认' && (c.stale || []).length ? '<span class="pill t-part">过期，待复核</span>' : st === '被取代' ? '' : reviewPill(rv)}</h2>
+    <h2>${B.inline(T.line(c) || id)} ${cPill(st)} ${st === '确认' && (c.stale || []).length ? stalePill(d, c) : st === '被取代' ? '' : reviewPill(rv)}</h2>
     <div class="dmeta"><span>结论卡</span><span>${esc(c.file)}</span>${by.length ? `<span>已被 ${by.map(x => `<a href="${plink(n, 'tree', 'c:' + x.meta.id)}">${esc(plainLine(T.line(x) || x.meta.id))}</a>`).join('、')} 取代</span>` : ''}
       ${olds.length ? `<span>取代了 ${olds.map(x => `<a href="${plink(n, 'tree', 'c:' + x.meta.id)}">${esc(plainLine(T.line(x) || x.meta.id))}</a>`).join('、')}</span>` : ''}</div>
     ${outdated}${confirm}${box('依据的比较', '依据的比较')}${box('差多大、有多不确定、和预期对比', '差多大')}

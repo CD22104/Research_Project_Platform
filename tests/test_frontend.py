@@ -1084,5 +1084,153 @@ class Tree(unittest.TestCase):
         self.assertTrue(all(len(r["digest"]) == 64 for r in rows))
 
 
+
+def make_archive(root):
+    """Two copies of a project that moved from v0 to v1 (its confirmed card went out of date): in "arch" the
+    user has set v0 aside, in "kept" not."""
+    sys.path.insert(0, os.path.join(REPO, "skill", "research-board", "scripts"))
+    import projects
+    treefix.set_aside(treefix.make_versioned(root, "arch", scan=projects.scan_project), "v0")
+    treefix.make_versioned(root, "kept", scan=projects.scan_project)
+
+
+ARCHIVE_ROUTES = {"docs": "#/p/arch/docs", "doc": "#/p/arch/docs/old-report.md", "tree": "#/p/arch/tree", "card": "#/p/arch/tree/c:warmup-helps",
+                  "home": "#/p/arch/home", "v0": "#/p/arch/flow/v:v0", "v1": "#/p/arch/flow/v:v1", "overview": "#/overview",
+                  "kept_docs": "#/p/kept/docs", "kept_tree": "#/p/kept/tree", "kept_card": "#/p/kept/tree/c:warmup-helps", "kept_v0": "#/p/kept/flow/v:v0"}
+ARCHIVE_CLICKS = """<script>
+(async () => {
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+  const out = {};
+  await wait(1500);
+  location.hash = '#/p/kept/flow/v:v0'; await wait(700);
+  const b = document.querySelector('#main [data-vmark]');
+  out.before = [b.textContent, [...document.querySelectorAll('#main h2 .pill')].map(x => x.textContent)];
+  b.click(); await wait(1200);
+  const b2 = document.querySelector('#main [data-vmark]');
+  out.after = [b2.textContent, [...document.querySelectorAll('#main h2 .pill')].map(x => x.textContent)];
+  location.hash = '#/p/kept/docs'; await wait(700);
+  out.folded = [...document.querySelectorAll('#main details.fold > summary')].map(x => x.textContent.replace(/\\s+/g, ' ').trim());
+  location.hash = '#/p/kept/flow/v:v0'; await wait(700);
+  document.querySelector('#main [data-vmark]').click(); await wait(1200);
+  out.back = document.querySelector('#main [data-vmark]').textContent;
+  const pre = document.createElement('pre'); pre.id = 'clicks'; pre.textContent = JSON.stringify(out); document.body.appendChild(pre);
+})();
+<\\/script></body>"""
+
+
+@unittest.skipUnless(CHROME, "Chromium not installed")
+class Archive(unittest.TestCase):
+    """版本存档: the records of a version the user set aside are folded away and no longer asked about."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp()
+        cls.proc, cls.base, cls.log = start_server(REPO, cls.tmp, prepare=make_archive)
+        cls.pages = {k: dump(cls.base + v, 4000) for k, v in ARCHIVE_ROUTES.items()}
+
+    @classmethod
+    def tearDownClass(cls):
+        stop_server(cls.proc, cls.log)
+        shutil.rmtree(cls.tmp)
+
+    def m(self, key):
+        self.assertEqual(self.pages[key][1], [])                              # no JS errors
+        return main_html(self.pages[key][0])
+
+    def text(self, key):
+        return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", self.m(key))))
+
+    def folds(self, key):
+        """{summary text: titles of the documents folded under it}"""
+        return {re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", head)).strip(): re.findall(r'<span class="name">([^<]+)</span>', body)
+                for head, body in re.findall(r'<details class="fold"[^>]*>\s*<summary>(.*?)</summary>(.*?)</details>', self.m(key), re.S)}
+
+    def test_documents_are_folded_by_version_and_by_their_own_status(self):
+        self.assertEqual(self.folds("docs"), {"v0 存档 2 篇 · 这个版本已存档": ["任务里的说明", "旧报告"],   # the whole project first, then by the flow
+                                              "过期的文档 1 篇 · 会话标了 status: 过期": ["单独过期的"]})
+        d = self.m("docs")
+        shown = d[:d.index('<details class="fold"')]
+        self.assertIn("一直在用的综述", shown)                                   # a document of the whole project stays where it was
+        self.assertNotIn("旧报告", shown)
+        self.assertIn('<span class="tag2 arch">v0 存档</span>', d)
+        self.assertIn('<span class="tag2 arch">过期</span>', d)
+        self.assertNotIn(' open', re.search(r'<details class="fold"[^>]*>', d).group(0))   # folded until asked for
+        self.assertIn(">文档<span class=\"cnt\">1 未看 / 4</span>", d)            # what is set aside is not counted as unread
+        self.assertEqual(self.folds("kept_docs"), {"过期的文档 1 篇 · 会话标了 status: 过期": ["单独过期的"]})   # v0 not set aside: only the one marked
+        self.assertIn(">文档<span class=\"cnt\">3 未看 / 4</span>", self.m("kept_docs"))
+
+    def test_a_folded_document_still_opens_by_its_link(self):
+        d = self.m("doc")
+        self.assertIn('<details class="fold" id="docs-fold-v-v0" open="">', d)   # its group opens by itself
+        self.assertIn("<h2>旧报告", d)
+        self.assertIn("这篇属于已存档的版本", self.text("doc"))
+
+    def test_the_stale_card_of_an_archived_version_is_not_brought_up(self):
+        self.assertIn("过期（v0 存档）", self.text("card"))
+        for key in ("card", "tree", "home"):
+            self.assertNotIn("待复核", self.text(key))
+        self.assertNotIn('<span class="pill t-part">过期</span>', self.m("tree"))   # the question is 存档, not 过期
+        self.assertIn("这个版本已存档：下面的变化留作记录，不用新写一张卡取代它", self.text("card"))   # the reasons are still there to read
+        self.assertIn("和依据里的 r2 配置相同", self.text("card"))
+        o = self.m("overview")
+        self.assertEqual(len(re.findall(r'<span class="pill t-part">结论过期</span>', o)), 1)   # today: the project that kept v0, not the one that archived it
+        self.assertIn("过期，待复核", self.text("kept_card"))                      # without the mark, as before
+        self.assertNotIn("v0 存档", self.text("kept_card"))
+
+    def test_the_tree_folds_the_questions_of_an_archived_version(self):
+        t = self.m("tree")
+        block = re.search(r'<details class="mpart" id="qtree-arch-v0">(.*?)</details>', t, re.S).group(1)
+        self.assertIn("v0 存档", block)
+        self.assertEqual(re.findall(r'data-q="([^"]+)"', block), ["stable", "length", "warmup"])
+        self.assertEqual(re.findall(r'data-q="([^"]+)"', t.replace(block, "")), [])           # nothing of v0 outside the fold
+        self.assertIn('<span class="pill t-other">存档</span>', block)
+        self.assertEqual(re.findall(r'<details class="mpart" id="qtree-arch-[^"]*"', self.m("kept_tree")), [])
+        self.assertIn('<span class="pill t-part">过期</span>', self.m("kept_tree"))
+
+    def test_the_version_page_has_the_switch(self):
+        v0, v1, kept = self.m("v0"), self.m("v1"), self.m("kept_v0")
+        self.assertIn('<span class="pill t-other">已存档</span>', v0)
+        self.assertIn('data-vmark="" data-version="v0">取消版本存档</button>', v0)
+        self.assertIn('data-vmark="存档" data-version="v0">存档这个版本</button>', kept)
+        self.assertNotIn("data-vmark", v1)                                       # the current version cannot be set aside
+        self.assertIn("当前版本不能存档", self.text("v1"))
+        self.assertIn("不影响项目和对话，也不改任何记录", self.text("kept_v0"))
+
+    def test_setting_aside_and_taking_back_in_the_page(self):
+        tmp = tempfile.mkdtemp()
+        try:
+            repo = os.path.join(tmp, "repo")
+            os.mkdir(repo)
+            for part in ("platform", "skill"):
+                shutil.copytree(os.path.join(REPO, part), os.path.join(repo, part), ignore=shutil.ignore_patterns("__pycache__"))
+            page = os.path.join(repo, "platform", "index.html")
+            with open(page, encoding="utf-8") as f:
+                text = f.read()
+            with open(page, "w", encoding="utf-8") as f:
+                f.write(text.replace("</body>", ARCHIVE_CLICKS.replace("<\\/script>", "</" + "script>"), 1))
+            proc, base, log = start_server(repo, tmp, prepare=make_archive)
+            try:
+                dom, errors = dump(base + "#/overview", 14000)
+            finally:
+                stop_server(proc, log)
+            board = os.path.join(tmp, "projects", "kept", "board")
+            with open(os.path.join(board, "marks.jsonl"), encoding="utf-8") as f:
+                rows = [json.loads(l) for l in f]
+            with open(os.path.join(board, "project.json"), encoding="utf-8") as f:
+                project = json.load(f)
+        finally:
+            shutil.rmtree(tmp)
+        self.assertEqual(errors, [])
+        m = re.search(r'<pre id="clicks">(.*?)</pre>', dom, re.S)
+        self.assertTrue(m, "click script did not finish")
+        out = json.loads(html.unescape(m.group(1)))
+        self.assertEqual(out["before"], ["存档这个版本", []])
+        self.assertEqual(out["after"], ["取消版本存档", ["已存档"]])
+        self.assertIn("v0 存档 2 篇 · 这个版本已存档", out["folded"])
+        self.assertEqual(out["back"], "存档这个版本")
+        self.assertEqual([(r["version"], r["mark"], r["by"]) for r in rows], [("v0", "存档", "console"), ("v0", None, "console")])
+        self.assertEqual((project["status"], project["current_version"]), ("进行中", "v1"))   # the project itself is untouched
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -384,6 +384,21 @@ def post_mark(body):
     """Mark a document as 看过 or 确认 (or clear the mark with null). The document's mtime is kept,
     so an edit after the mark shows as 有更新."""
     name, rel, mark = body.get("project"), body.get("file"), body.get("mark")
+    if "version" in body:   # 版本存档: set a version aside, or take the mark off with null. Nothing else is touched:
+        vid = body["version"]   # not the version's file, not project.json, not the project's entry
+        if not (isinstance(name, str) and isinstance(vid, str) and (mark is None or mark == projects.versions.ARCHIVE)) or "file" in body:
+            return 400, {"error": "请求格式不对"}
+        snap, _ = project_cache.snapshot()
+        if not (projects.valid_name(name) and name in snap):
+            return 404, {"error": "没有这个项目"}
+        data = snap[name]
+        if not any((v.get("meta") or {}).get("id") == vid for v in data.get("versions") or []):
+            return 404, {"error": "没有这个版本，刷新看看"}
+        if mark and (data.get("project") or {}).get("current_version") == vid:
+            return 409, {"error": "「%s」是当前版本，不能存档：先定新版本" % vid}
+        row = {"version": vid, "mark": mark, "at": _utc_now(), "by": "console"}
+        err = append_row(name, "marks", row)
+        return (503, {"error": err}) if err else (200, {"ok": True, "row": row})
     if "seen" in body:   # 这些我看过了 on the project's front page: from now on, changes are counted from here
         snap, _ = project_cache.snapshot()
         if body["seen"] != "home" or not isinstance(name, str):
@@ -487,8 +502,10 @@ def api_project(name):
     out["runs"] = [with_state(r, r["run"], r.get("heartbeat"), now) for r in data["runs"]]
     out["decision_states"] = projects.decision_states(data.get("decisions") or [], data.get("answers") or {})
     out["claim_states"] = projects.claims.claim_states(data.get("claims") or [], data.get("answers") or {})
+    archived = projects.archived_versions(data)   # asked on every request: the user may have set a version aside since the scan
+    out["archived_versions"] = sorted(archived)
     out["question_states"] = projects.claims.question_states(data.get("questions") or [], data.get("claims") or [], data.get("answers") or {},
-                                                              stale=projects.claims.stale_ids(data))
+                                                              stale=projects.claims.stale_ids(data), archived=archived)
     out["changes"] = projects.claims.changes_since(data, data.get("seen_at"))
     out["papers_elsewhere"] = projects.papers_read_elsewhere(snap, name)
     return out

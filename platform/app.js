@@ -88,6 +88,13 @@ function sectionsOf(body) {
   return {pre: parts[0].trim(), list: out};
 }
 
+// 版本存档: the versions the user has set aside (d.archived_versions) and the records that belong to one (rec.version, from
+// the scan). Set aside means folded away on the pages and no longer asked about; nothing is deleted or rewritten.
+const archSet = d => d._arch || (d._arch = new Set(d.archived_versions || []));
+const isArch = (d, rec) => !!rec && rec.version != null && archSet(d).has(rec.version);
+const archLabel = v => `${v} 存档`;
+const archTag = (d, rec) => isArch(d, rec) ? ` <span class="tag2 arch" title="属于已存档的版本 ${esc(rec.version)}：只是收起来了，记录都在">${esc(archLabel(rec.version))}</span>` : '';
+
 // per-project lookups, computed once per fetched snapshot
 function ctx(d) {
   if (d._ctx) return d._ctx;
@@ -672,7 +679,7 @@ function ensureDetail(name, force = false) {
     const d = await res.json(), old = S.detail[name];
     const same = k => JSON.stringify(old[k]) === JSON.stringify(d[k]);
     changed = !old || old.scanned_at !== d.scanned_at || !same('stale') || !same('scan') || !same('project') || !same('answers') || !same('marks')
-      || !same('paper_marks') || !same('papers_elsewhere') || !same('seen_at');
+      || !same('paper_marks') || !same('papers_elsewhere') || !same('seen_at') || !same('archived_versions');
     S.detail[name] = d; S.missing[name] = false;
   }).catch(() => {}).finally(() => {
     S.loading[name] = false; S.fetchedAt[name] = Date.now();
@@ -688,7 +695,7 @@ function pageProject(r) {
     ? `<h1 class="pt">${esc(r.name)}</h1><div class="card"><div class="empty">没有这个项目（或者它的 board/project.json 还没写好）。</div></div>`
     : `<div class="empty">正在读取 ${esc(r.name)}…</div>`;
   const p = d.project || {};
-  const unread = docItems(d).filter(x => x.state === 'unread' || x.state === 'changed').length;
+  const unread = docItems(d).filter(x => !x.aside && (x.state === 'unread' || x.state === 'changed')).length;
   const papers = paperItems(d), papersRead = papers.filter(p => p.read).length, mustUnread = papers.filter(p => p.must && !p.read).length;
   const W = work(d), since = lastSeenOf(d.name), fresh = since == null ? 0 : timelineOf(d).filter(e => e.t > since).length;
   const openTasks = W.tasks.filter(t => TASK_COLS.includes(t.meta.status)).length, cands = W.decisions.filter(x => x.state === '候选').length;
@@ -1193,9 +1200,13 @@ function versionDetail(d, v) {
   const merged = (node ? node.tracks : []).filter(n => n.merged === vid), branched = (node ? node.tracks : []).filter(n => n.merged !== vid);
   const chip = n => `<a class="chip" href="${plink(name, 'flow', 't:' + idOf(n.track))}">${esc(n.track.meta.title || idOf(n.track))} · ${esc(statusOf(n.track))} · ${n.attempts.length} 次尝试</a>`;
   const runs = [...new Set((node ? node.tracks : []).flatMap(n => n.attempts.flatMap(a => c.runsOf(a).filter(r => !r.missing))))];
-  const cur = (d.project || {}).current_version === vid;
-  return `<div class="detail"><h2>版本 ${esc(vid)}${v.meta.title ? ' · ' + esc(v.meta.title) : ''}${cur ? ' <span class="pill t-run">当前版本</span>' : ''}</h2>
+  const cur = (d.project || {}).current_version === vid, arch = archSet(d).has(vid);
+  // 版本存档 is the user's own switch (a row of marks.jsonl): it folds this version's records away and nothing else
+  const archBox = `<div class="marks varch">${cur ? '' : `<button class="mk${arch ? ' on' : ''}" data-vmark="${arch ? '' : '存档'}" data-version="${esc(vid)}">${arch ? '取消版本存档' : '存档这个版本'}</button>`}
+      <span class="small">${arch ? '这个版本已存档：' : '版本存档：'}只把这个版本的文档、实验和结论卡收起来（各页最后的「${esc(archLabel(vid))}」里），过期的结论卡不再提醒；随时可以取消。不影响项目和对话，也不改任何记录。${cur ? '当前版本不能存档。' : ''}</span></div>`;
+  return `<div class="detail"><h2>版本 ${esc(vid)}${v.meta.title ? ' · ' + esc(v.meta.title) : ''}${cur ? ' <span class="pill t-run">当前版本</span>' : ''}${arch ? ' <span class="pill t-other">已存档</span>' : ''}</h2>
     <div class="dmeta"><span>${esc(B.day(v.meta.date)) || '没有日期'}</span>${v.meta.parent ? `<span>来自 <a href="${plink(name, 'flow', 'v:' + v.meta.parent)}">${esc(v.meta.parent)}</a></span>` : ''}<span>${esc(v.file)}</span></div>
+    ${archBox}
     ${merged.length ? `<div class="sec first"><h3>并入这个版本的支线</h3><div class="chips">${merged.map(chip).join('')}</div></div>` : ''}
     ${branched.length ? `<div class="sec${merged.length ? '' : ' first'}"><h3>从这个版本分出的支线</h3><div class="chips">${branched.map(chip).join('')}</div></div>` : ''}
     <div class="sec"><h3>这个版本的方案</h3>${v.body.trim() ? `<div class="md">${B.md(v.body)}</div>` : '<div class="none">版本正文是空的</div>'}</div>
@@ -1680,7 +1691,10 @@ function docItems(d) {
     out.push(Object.assign({file: x.file, body: x.body, mtime: x.mtime, title: m.title || base(x),
       about: typeof m.about === 'string' && ABOUT_RE.test(m.about) ? m.about : null,
       kind: typeof m.kind === 'string' ? m.kind : null, replaces: (Array.isArray(m.replaces) ? m.replaces : m.replaces ? [m.replaces] : []).map(String),
-      mark, state: !mark ? 'unread' : changed ? 'changed' : mark.mark === '确认' ? 'ok' : 'seen'}, extra));
+      mark, state: !mark ? 'unread' : changed ? 'changed' : mark.mark === '确认' ? 'ok' : 'seen',
+      version: x.version ?? null, archived: isArch(d, x), expired: m.status === '过期'}, extra));
+    const it = out[out.length - 1];
+    it.aside = it.archived || it.expired;   // set aside: folded at the end of the list, not counted as unread
   };
   if (d.plan) add(d.plan, {id: 'plan', title: '整体方案', kind: '方案'});
   for (const x of d.docs || []) {
@@ -1721,7 +1735,7 @@ function placeLabel(d, key) {
 function docsOfStep(d, key) {
   const docs = docsAbout(d, key);
   return docs.length ? `<div class="sec"><h3>这一步的文档 <span class="faint">${docs.length}</span></h3><ul class="doclist">${docs.map(x =>
-    `<li>${docBadge(x)}${x.kind ? `<span class="tag2">${esc(x.kind)}</span>` : ''}<a href="${plink(d.name, 'docs', x.id)}">${esc(x.title)}</a>` +
+    `<li>${docBadge(x)}${x.kind ? `<span class="tag2">${esc(x.kind)}</span>` : ''}<a href="${plink(d.name, 'docs', x.id)}">${esc(x.title)}</a>${x.expired ? ' <span class="tag2 arch">过期</span>' : ''}` +
     `${x.replacedBy ? ` <span class="small">已被「${esc(x.replacedBy.title)}」取代</span>` : ''}</li>`).join('')}</ul></div>` : '';
 }
 // what a step's detail lists: its documents, then its papers
@@ -1743,14 +1757,22 @@ function tabDocs(d, r) {
   if (!all.length) return '<div class="card"><div class="empty">还没有文档（board/plan.md、board/docs/*.md、board/figures/*.html 图解、项目根目录的 NOTES.md 和 REPORT.md）。各版本的方案在「流程」里，点版本节点就能看到。</div></div>';
   const f = q.f || '', k = q.k || '';
   const pass = x => (!f || x.state === f) && (!k || x.kind === k);
-  const docs = all.filter(pass);
-  const sel = all.find(x => x.id === r.item) || docs[0] || all[0];
+  const docs = all.filter(pass), live = docs.filter(x => !x.aside);
+  const sel = all.find(x => x.id === r.item) || live[0] || docs[0] || all.find(x => !x.aside) || all[0];
   const qs = {f, k};
-  const item = x => `<a class="li${x === sel ? ' on' : ''}${x.replacedBy ? ' old' : ''}" href="${plink(name, 'docs', x.id, qs)}">
-      <div class="row1">${docBadge(x)}<span class="name">${esc(x.title)}</span>${x.kind ? `<span class="tag2">${esc(x.kind)}</span>` : ''}</div>
+  const asideTags = x => `${x.expired ? '<span class="tag2 arch">过期</span>' : ''}${x.archived ? `<span class="tag2 arch">${esc(archLabel(x.version))}</span>` : ''}`;
+  const item = x => `<a class="li${x === sel ? ' on' : ''}${x.replacedBy ? ' old' : ''}${x.aside ? ' aside' : ''}" href="${plink(name, 'docs', x.id, qs)}">
+      <div class="row1">${docBadge(x)}<span class="name">${esc(x.title)}</span>${x.kind ? `<span class="tag2">${esc(x.kind)}</span>` : ''}${asideTags(x)}</div>
       <div class="row2"><span>${esc(x.file)}</span><span>${B.ago(x.mtime, d.now)}更新</span>${x.replacedBy ? `<span>已被「${esc(x.replacedBy.title)}」取代</span>` : ''}</div></a>`;
-  const items = groupByPlace(d, docs).map(([g, xs]) => `<div class="tgroup">${placeHead(d, g)}</div>` + xs.map(item).join('')).join('');
-  const count = st => all.filter(x => x.state === st).length;
+  const listOf = xs => groupByPlace(d, xs).map(([g, ys]) => `<div class="tgroup">${placeHead(d, g)}</div>` + ys.map(item).join('')).join('');
+  // what is set aside comes last, folded: documents of a version the user archived (one group per version), then
+  // documents that are out of date on their own. A group opens by itself when the document being read is in it.
+  const fold = (id, label, note, xs) => xs.length ? `<details class="fold" id="docs-fold-${esc(id)}"${xs.includes(sel) ? ' open' : ''}>
+      <summary>${esc(label)} <span class="faint">${xs.length} 篇 · ${note}</span></summary>${listOf(xs)}</details>` : '';
+  const items = listOf(live) + [...new Set(docs.filter(x => x.archived).map(x => x.version))].map(v =>
+      fold('v-' + v, archLabel(v), '这个版本已存档', docs.filter(x => x.archived && x.version === v))).join('') +
+    fold('expired', '过期的文档', '会话标了 status: 过期', docs.filter(x => x.expired && !x.archived));
+  const count = st => all.filter(x => !x.aside && x.state === st).length;
   const chip = (label, nf, nk, n) => `<a class="chip${f === nf && k === nk ? ' on' : ''}" href="${plink(name, 'docs', r.item, {f: nf, k: nk})}">${label}${n != null ? ' ' + n : ''}</a>`;
   const kinds = DOC_KINDS.filter(x => all.some(y => y.kind === x));
   const filters = `<div class="filters"><div class="chips">${chip('全部', '', '', all.length)}${[['unread', '未看'], ['changed', '有更新'], ['seen', '看过'], ['ok', '已确认']]
@@ -1765,7 +1787,8 @@ function tabDocs(d, r) {
       return o ? `取代了 <a href="${plink(name, 'docs', o.id, qs)}">${esc(o.title)}</a>` : `取代了 ${esc(x)}`; })].filter(Boolean);
   return `<div class="md2"><div class="list">${filters}<div class="items">${items || '<div class="empty">没有符合条件的文档。</div>'}</div>
       <div class="pad small">文档开头写 about（属于哪一步）和 kind（类型），图解写在 &lt;meta name="about"&gt; 里，这里就按流程归类，格式见 skill research-board 的 references/board-format.md。</div></div>
-    <div class="detail"><h2>${esc(sel.title)} ${sel.kind ? `<span class="tag2">${esc(sel.kind)}</span>` : ''}${docBadge(sel)}</h2>
+    <div class="detail"><h2>${esc(sel.title)} ${sel.kind ? `<span class="tag2">${esc(sel.kind)}</span>` : ''}${asideTags(sel)}${docBadge(sel)}</h2>
+      ${sel.archived ? `<div class="notice">这篇属于已存档的版本 <a href="${plink(name, 'flow', 'v:' + sel.version)}">${esc(sel.version)}</a>，只是收起来了，内容没有动。</div>` : ''}${sel.expired ? '<div class="notice">这篇文档标了「过期」：内容可能已经不对，留着备查。</div>' : ''}
       <div class="dmeta"><span>属于：${sel.about && placeLabel(d, sel.about) ? `<a href="${refHref(d, sel.about)}">${esc(stage)}</a>` : sel.about ? '找不到 ' + esc(sel.about) : '整个项目'}</span>
         <span>${esc(sel.file)}</span>${sel.figure ? `<span>${sizeText(sel.size)}</span>` : ''}<span>${B.ago(sel.mtime, d.now)}更新</span>${rel.map(x => `<span>${x}</span>`).join('')}</div>
       <div class="marks">${mk('看过', '看过')}${mk('确认', '确认内容')}${sel.mark ? '<button class="mk" data-mark="" data-file="' + esc(sel.file) + '">清除标记</button>' : ''}
@@ -1919,6 +1942,15 @@ document.addEventListener('click', e => {
     postJSON('/api/mark', {project: r.name, seen: seen.dataset.seen})
       .then(() => { S.fetchedAt[r.name] = 0; return refreshAfterWrite(r.name); })
       .catch(err => { seen.disabled = false; alert('没有保存：' + err.message); });
+    return;
+  }
+  const vm = t.closest('[data-vmark]');
+  if (vm) {   // 存档这个版本 / 取消版本存档
+    const r = route();
+    vm.disabled = true;
+    postJSON('/api/mark', {project: r.name, version: vm.dataset.version, mark: vm.dataset.vmark || null})
+      .then(() => { S.fetchedAt[r.name] = 0; return refreshAfterWrite(r.name); })
+      .catch(err => { vm.disabled = false; alert('没有保存：' + err.message); });
     return;
   }
   const mk = t.closest('[data-mark]');

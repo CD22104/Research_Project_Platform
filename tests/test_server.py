@@ -400,6 +400,40 @@ class Http(ServerCase):
         self.assertEqual(self.post("/api/mark", {"project": "demo", "file": "NOTES.md", "mark": "看过"},
                                    {"Origin": "http://evil.example"})[0], 403)
 
+    def test_set_a_version_aside(self):
+        board = os.path.join(self.root, "demo", "board")
+        def unchanged():
+            out = []
+            for rel in ("project.json", "versions/v1.md", "versions/v2.md", "docs/lr-plan-v1.md"):
+                with open(os.path.join(board, rel), "rb") as f:
+                    out.append(f.read())
+            return out
+        before = unchanged()
+        d = self.get_json("/api/project/demo")
+        self.assertEqual(d["archived_versions"], [])
+        self.assertEqual({x["file"]: x["version"] for x in d["docs"] if x["file"] in ("docs/lr-plan-v1.md", "docs/2026-11-20-discussion.md", "NOTES.md")},
+                         {"docs/lr-plan-v1.md": "v1", "docs/2026-11-20-discussion.md": "v2", "NOTES.md": None})
+        code, got = self.post("/api/mark", {"project": "demo", "version": "v1", "mark": "存档"})
+        got = json.loads(got)
+        self.assertEqual((code, got["row"]["version"], got["row"]["mark"], got["row"]["by"]), (200, "v1", "存档", "console"))
+        self.assertEqual(self.get_json("/api/project/demo")["archived_versions"], ["v1"])   # shows at once
+        self.assertEqual(self.get_json("/api/project/demo")["project"]["status"], "进行中")  # the project itself is as it was
+        self.assertEqual(self.post("/api/mark", {"project": "demo", "version": "v1", "mark": None})[0], 200)
+        self.assertEqual(self.get_json("/api/project/demo")["archived_versions"], [])       # taken back
+        code, got = self.post("/api/mark", {"project": "demo", "version": "v2", "mark": "存档"})
+        self.assertEqual(code, 409)                                                           # the current version stays
+        self.assertIn("当前版本", json.loads(got)["error"])
+        self.assertEqual(self.post("/api/mark", {"project": "demo", "version": "v2", "mark": None})[0], 200)   # taking a mark off is always allowed
+        for body, code in [({"version": "v9", "mark": "存档"}, 404), ({"version": "v1", "mark": "看过"}, 400), ({"version": 1, "mark": "存档"}, 400),
+                           ({"version": "v1", "file": "NOTES.md", "mark": "存档"}, 400), ({"project": "nope", "version": "v1", "mark": "存档"}, 404)]:
+            with self.subTest(body=body):
+                self.assertEqual(self.post("/api/mark", dict({"project": "demo"}, **body))[0], code)
+        self.assertEqual(self.post("/api/mark", {"project": "demo", "version": "v1", "mark": "存档"}, {"Origin": "http://evil.example"})[0], 403)
+        with open(os.path.join(board, "marks.jsonl"), encoding="utf-8") as f:
+            rows = [json.loads(x) for x in f if '"version"' in x]
+        self.assertEqual([(r["version"], r["mark"]) for r in rows], [("v1", "存档"), ("v1", None), ("v2", None)])   # only what was accepted
+        self.assertEqual(unchanged(), before)                                                # no record is rewritten
+
     def test_tick_papers(self):
         path = os.path.join(self.root, "demo", "board", "marks.jsonl")
         self.assertEqual(self.post("/api/paper-mark", {"project": "demo", "paper": "radam", "mark": "读过"})[0], 200)

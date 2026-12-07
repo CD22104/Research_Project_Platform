@@ -409,6 +409,10 @@ def brief(project_dir, max_chars=6000, now=None, session_id=None):
             % (p.get("title") or name, name, utc(now)),
             "状态：%s；当前版本：%s。研究问题：%s" % (p.get("status") or "未写", p.get("current_version") or "未定",
                                           p.get("question") or "未写")]
+    set_aside = sorted(P.archived_versions(d))
+    if set_aside:
+        head.append("已存档的版本：%s（用户在控制台把它收起来了：它的文档、实验和结论卡不用再更新，过期的结论卡也不用新写一张取代。"
+                    "这只是版本存档，项目照常进行）" % "、".join(set_aside))
     sid = session_id if isinstance(session_id, str) and re.match(r"^[A-Za-z0-9-]{8,64}$", session_id) else None
     if sid:
         head.append("本会话 id：%s" % sid)
@@ -471,7 +475,8 @@ def brief(project_dir, max_chars=6000, now=None, session_id=None):
         waiting.append("- 结论卡等用户确认：" + "、".join(c["meta"]["id"] for c in cards)
                        + ("（检查没过，先改好：%s）" % "、".join(failing) if failing else ""))
     cstates = P.claims.claim_states(d.get("claims") or [], d.get("answers") or {})
-    outdated = [c["meta"]["id"] for c in d.get("claims") or [] if c.get("stale") and cstates.get(c["meta"].get("id")) == "确认"]
+    asking = P.claims.stale_ids(d)   # not the cards of a version the user has set aside
+    outdated = [c["meta"]["id"] for c in d.get("claims") or [] if c["meta"].get("id") in asking and cstates.get(c["meta"].get("id")) == "确认"]
     if outdated:
         waiting.append("- 确认过的结论卡过期了（%s）：不要改旧卡；核对新旧数字后新写一张卡取代它，再请用户确认。" % "、".join(outdated))
     todos = [t for t in d.get("todos") or [] if not t.get("done")]

@@ -62,7 +62,8 @@ function projectMap(d) {
   };
   const byDate = (x, y) => dateKey(x).localeCompare(dateKey(y));
   const tracks = [...d.tracks].sort((x, y) => (OPEN_TRACK(y.meta.status) - OPEN_TRACK(x.meta.status)) || String(x.meta.started || '').localeCompare(String(y.meta.started || '')));
-  const parts = tracks.map(t => ({track: t, title: t.meta.title || idOf(t), status: statusOf(t), closed: !OPEN_TRACK(t.meta.status),
+  tracks.sort((x, y) => isArch(d, x) - isArch(d, y));   // the tracks of a version that is set aside come last, folded
+  const parts = tracks.map(t => ({track: t, title: t.meta.title || idOf(t), status: statusOf(t), closed: !OPEN_TRACK(t.meta.status) || isArch(d, t), arch: archTag(d, t),
     about: B.firstSentence('## 假设\n' + ((t.sections || sectionsOf(t.body).list.reduce((o, [k, v]) => (o[k] = v, o), {}))['假设'] || ''), '假设'),
     rows: d.attempts.filter(a => a.meta.track === t.meta.id).sort(byDate).map(row)}));
   const loose = d.attempts.filter(a => !c.trackById.get(a.meta.track) && Object.keys(a.meta).length).sort(byDate).map(row);
@@ -100,7 +101,7 @@ function mapCard(d) {
       <div class="m4 small">${x.datasets.length ? '数据：' + x.datasets.map(g => `<a href="${plink(name, 'setup', 'ds:' + g)}">${esc(c.groupName(g))}</a>`).join('、') + ' · ' : ''}` +
       `${x.docs ? `<a href="${plink(name, 'flow', 'a:' + x.key)}">文档 ${x.docs}</a> · ` : ''}${x.runs ? `<a href="${plink(name, 'runs', null, {att: x.key})}">运行 ${x.runs} →</a>` : '没有运行'}</div></div>`;
   const part = p => {
-    const head = `<span class="ptitle">${p.track ? `<a href="${plink(name, 'flow', 't:' + idOf(p.track))}">${esc(p.title)}</a>` : esc(p.title)}</span> ${p.status ? B.pill(p.status) : ''}
+    const head = `<span class="ptitle">${p.track ? `<a href="${plink(name, 'flow', 't:' + idOf(p.track))}">${esc(p.title)}</a>` : esc(p.title)}</span> ${p.status ? B.pill(p.status) : ''}${p.arch || ''}
       <span class="small">${p.rows.length} 个实验${p.rows.some(x => x.isNew) ? ` · ${p.rows.filter(x => x.isNew).length} 个新` : ''}</span>`;
     const body = `${p.about ? `<div class="pabout small">${esc(p.about)}</div>` : ''}${p.rows.map(rowHtml).join('') || '<div class="small faint">还没有实验</div>'}`;
     return p.closed ? `<details class="mpart" id="mpart-${esc(p.track ? idOf(p.track) : 'other')}"><summary>${head}</summary>${body}</details>`

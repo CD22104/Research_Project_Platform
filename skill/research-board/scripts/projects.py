@@ -19,6 +19,8 @@ import traceback
 
 import charts
 import claims
+import versions
+from versions import archived_versions, version_of   # noqa: F401  (what callers of this module ask it)
 
 MAX_BODY = 200 * 1024  # bytes of a Markdown file kept in the cache
 HEAD_ROWS = 20         # rows kept from samples.jsonl / probe.jsonl
@@ -452,6 +454,7 @@ def read_answers(path, limit=20000):
 
 
 MARKS = ("看过", "确认")  # what the user can mark a document as in the console
+DOC_EXPIRED = "过期"       # a document's status when it is out of date on its own (no newer document replaces it)
 
 
 def read_marks(path, limit=20000):
@@ -469,6 +472,25 @@ def read_marks(path, limit=20000):
             out.pop(row["file"], None)
             if row.get("mark") in MARKS:
                 out[row["file"]] = {k: row.get(k) for k in ("file", "mark", "at", "mtime")}
+    return out
+
+
+def read_version_marks(path, limit=20000):
+    """The rows of marks.jsonl that carry "version" -> {version id: latest row} for the versions the user has
+    set aside (版本存档). Only the console writes them; the last row of a version wins and "mark": null takes
+    the mark off. Whether a mark counts (the version exists, is not the current one) is versions.archived_versions."""
+    out = {}
+    for i, line in enumerate(_complete_lines(path)):
+        if i >= limit:
+            break
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and isinstance(row.get("version"), str) and "file" not in row and "paper" not in row:
+            out.pop(row["version"], None)
+            if row.get("mark") == versions.ARCHIVE:
+                out[row["version"]] = {k: row.get(k) for k in ("version", "mark", "at")}
     return out
 
 
@@ -789,10 +811,11 @@ def scan_project(board, memo=None, new_memo=None):
     if st:
         bump("todos", st.st_mtime)
         answers = b.cached("answers.jsonl", st, read_answers, {}) or {}
-    marks, paper_marks, seen_at = {}, {}, None
+    marks, paper_marks, seen_at, version_marks = {}, {}, None, {}
     st = b.stat("marks.jsonl")
     if st:
         seen_at = b.cached("marks.jsonl", st, read_seen, None, tag="#seen")
+        version_marks = b.cached("marks.jsonl", st, read_version_marks, {}, tag="#versions") or {}
         marks = b.cached("marks.jsonl", st, read_marks, {}) or {}
         paper_marks = b.cached("marks.jsonl", st, read_paper_marks, {}, tag="#papers") or {}
     papers = {"items": [], "bad": 0}
@@ -829,9 +852,13 @@ def scan_project(board, memo=None, new_memo=None):
 
     out = {"project": project, "plan": plan, "runs": runs, "example": example, "setup": setup, "flow": flow,
            "todos": todos["items"], "answers": answers, "marks": marks, "docs": docs, "figures": figures,
-           "papers": papers["items"], "paper_marks": paper_marks, "seen_at": seen_at, "data_samples": data_samples, "data_samples_skipped": skipped,
-           "updated": updated, "errors": b.errors}
+           "papers": papers["items"], "paper_marks": paper_marks, "seen_at": seen_at, "version_marks": version_marks,
+           "data_samples": data_samples, "data_samples_skipped": skipped, "updated": updated, "errors": b.errors}
     out.update(records)
+    try:
+        versions.annotate(out)   # every document, attempt, question and card gets the version it belongs to
+    except Exception as e:  # never breaks the scan
+        b.errors.append({"file": "(版本)", "error": _err(e)})
     # charts: a claim card draws from its evidence runs, an attempt from its own runs; an attempt nobody
     # described a chart for gets the automatic ones
     try:
@@ -1139,6 +1166,10 @@ def check_project(d, limit=200):
             p = ref_problem(m["about"], d)
             if p:
                 add(doc["file"], "about " + p)
+        if "version" in m and not (isinstance(m["version"], str) and m["version"] in ver_ids):
+            add(doc["file"], "version「%s」不是 versions/ 里的版本：写这篇文档属于哪个版本的 id，或者删掉这一行" % (m["version"],))
+        if "status" in m and m["status"] != DOC_EXPIRED:
+            add(doc["file"], "status 只能写「%s」（这一篇单独过期、没有新文档取代它时用），或者不写" % DOC_EXPIRED)
         for x in _list(m.get("decisions")):
             if x not in dec_ids:
                 add(doc["file"], "decisions 里的决定「%s」不存在" % x)
@@ -1256,7 +1287,7 @@ def scan_root(root, prev=None, memo=None, new_memo=None, log=None):
 def empty_project(name):
     return {"name": name, "project": {}, "plan": None, "versions": [], "tracks": [], "attempts": [], "method": [],
             "tasks": [], "decisions": [], "questions": [], "claims": [], "claim_reviews": {}, "attempt_reviews": {}, "runs": [], "example": {"walkthrough": None, "probe_head": []}, "setup": None, "flow": None,
-            "todos": [], "answers": {}, "marks": {}, "seen_at": None, "docs": [], "figures": [], "papers": [], "paper_marks": {},
+            "todos": [], "answers": {}, "marks": {}, "seen_at": None, "version_marks": {}, "docs": [], "figures": [], "papers": [], "paper_marks": {},
             "data_samples": {}, "data_samples_skipped": [], "checks": [], "updated": {}, "errors": [], "scanned_at": None}
 
 
@@ -1416,8 +1447,9 @@ def summary(data):
               "answer": claims.live_answer(c, answers)}
              for c in data.get("claims") or [] if isinstance(c["meta"].get("id"), str) and c["meta"].get("status") == "待确认"]
     states = claims.claim_states(data.get("claims") or [], answers)
+    asking = claims.stale_ids(data)   # not the cards of a version that is set aside
     outdated = [{"id": c["meta"]["id"], "line": claims.one_line(c), "why": [claims.stale_text(s) for s in c["stale"][:3]]}
-                for c in data.get("claims") or [] if c.get("stale") and states.get(c["meta"].get("id")) == "确认"]
+                for c in data.get("claims") or [] if c["meta"].get("id") in asking and states.get(c["meta"].get("id")) == "确认"]
     return {"name": data.get("name"), "title": p.get("title") or data.get("name"), "claims_pending": cards, "claims_stale": outdated,
             "status": p.get("status"), "conclusion": p.get("conclusion"),
             "current_version": p.get("current_version"), "updated": p.get("updated"),
@@ -1521,7 +1553,8 @@ class ProjectCache:
         """Re-read one of the console's files now (after the console appended to it), so the change shows at once."""
         path = self.console_path(name, which)
         fresh = {"answers": read_answers(path)} if which == "answers" else \
-            {"marks": read_marks(path), "paper_marks": read_paper_marks(path), "seen_at": read_seen(path)}  # one file, three readings
+            {"marks": read_marks(path), "paper_marks": read_paper_marks(path), "seen_at": read_seen(path),
+             "version_marks": read_version_marks(path)}  # one file, four readings
         with self._lock:
             if name == SHARED and which == "answers":
                 self._answers, self._answers_sig = fresh["answers"], None

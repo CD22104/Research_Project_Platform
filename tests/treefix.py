@@ -77,3 +77,38 @@ def make_tree(root, name="tree"):
     write(os.path.join(board, "questions", "length.md"), "---\nid: length\ntitle: 预热多长最好？\nparent: stable\n---\n")
     add_card(board, "warmup-helps")
     return board
+
+
+def make_versioned(root, name="tree", scan=None):
+    """The tree project after it moved from v0 to v1 -> its board/. Everything of the tree belongs to v0 (the track,
+    its attempt, the questions, the card); the card is confirmed and then went out of date (a newer run with the
+    same settings). Documents: one of v0 by its attempt, one of v0 because it says so, one of the whole project,
+    one out of date on its own. scan(board) gives the scanned project (the confirmation needs the card's digest)."""
+    board = make_tree(root, name)
+    w = lambda rel, text: write(os.path.join(board, rel), text)
+    with open(os.path.join(board, "project.json"), encoding="utf-8") as f:
+        p = json.load(f)
+    p["current_version"] = "v1"
+    p["display"]["settings"] = ["warmup"]
+    w("project.json", json.dumps(p, ensure_ascii=False))
+    w("versions/v0.md", "---\nid: v0\ndate: 2026-11-01\ntitle: 现成的基线\nparent: null\nmerged_tracks: []\n---\n旧方案。\n")
+    w("versions/v1.md", "---\nid: v1\ndate: 2026-12-07\ntitle: 自己的方案\nparent: v0\nmerged_tracks: []\n---\n新方案。\n")
+    w("tracks/t1.md", "---\nid: t1\ntitle: 预热\nstatus: 暂停\nfrom_version: v0\n---\n## 假设\n预热有用。\n")
+    w("questions/stable.md", "---\nid: stable\ntitle: 训练开头为什么不稳？\nabout: v:v0\n---\n")
+    w("docs/old-report.md", "---\ntitle: 旧报告\nkind: 报告\nabout: a:2026-11-10-warmup\n---\n正文\n")
+    w("docs/task-note.md", "---\ntitle: 任务里的说明\nkind: 说明\nversion: v0\n---\n正文\n")
+    w("docs/survey.md", "---\ntitle: 一直在用的综述\nkind: 说明\n---\n正文\n")
+    w("docs/gone.md", "---\ntitle: 单独过期的\nkind: 说明\nstatus: 过期\n---\n正文\n")
+    add_card(board, "warmup-helps", status="确认")
+    card = scan(board)["claims"][0]
+    w("answers.jsonl", json.dumps({"id": "c:warmup-helps", "answer": "确认", "text": "", "at": "2026-11-12T00:00:00Z", "by": "console",
+                                   "digest": card["digest"]}, ensure_ascii=False) + "\n")
+    w("runs/r3/run.json", json.dumps({"id": "r3", "kind": "eval", "attempt": "2026-11-10-warmup", "status": "完成", "started": "2026-11-20T00:00:00Z",
+                                      "config": {"warmup": "on"}, "metrics": {"test": {"accuracy": 0.77, "correct": 77, "n": 100}}}))
+    return board
+
+
+def set_aside(board, version, mark="存档"):
+    """What the console writes when the user sets a version aside (or takes the mark off with None)."""
+    with open(os.path.join(board, "marks.jsonl"), "a", encoding="utf-8") as f:
+        f.write(json.dumps({"version": version, "mark": mark, "at": "2026-12-07T10:00:00Z", "by": "console"}, ensure_ascii=False) + "\n")

@@ -10,13 +10,14 @@ import json
 import re
 
 import charts
+import versions
 
 CLAIM_STATUS = ("起草", "待确认", "确认", "被取代")
 CLAIM_CHOICES = ("确认", "有意见")          # what the user can answer a 待确认 claim with in the console
 CLAIM_SECTIONS = ("一句话结论", "依据的比较", "差多大", "总体图", "别的解释", "局限")  # written by the session, in this order
 SAMPLE_ROLES = ("支持", "反例", "拿不准")
 SAMPLES_MIN = 3
-QUESTION_STATUS = ("已回答", "待确认", "有异议", "过期", "没开始")
+QUESTION_STATUS = ("已回答", "待确认", "有异议", "过期", "没开始", "存档")
 MAX_SAMPLE_ROWS = 50                        # rows read from one <id>.samples.jsonl
 MAX_INDEX_ROWS = 200000                     # rows of a run's samples.jsonl looked through when checking a card's samples
 SAMPLE_KEYS = ("run", "id", "role", "why", "record")
@@ -420,11 +421,12 @@ def one_line(claim):
     return ""
 
 
-def question_states(questions, claims, answers, stale=()):
+def question_states(questions, claims, answers, stale=(), archived=()):
     """{question id: {"status", "claim", "claims", "children"}}.
 
     status    有异议 (the user objected to a card) / 待确认 (a card waits for the user) / 过期 (the confirmed card
-              is in `stale`) / 已回答 / 没开始; what needs the user comes first
+              is in `stale`) / 已回答 / 没开始; what needs the user comes first. A question whose version is in
+              `archived` (ids of versions set aside) is 存档 unless a card of it still waits for the user
     claim     the card to show on the question's row: the confirmed one, else the one waiting
     claims    every card answering this question that is not replaced, drafts included
     children  {status: n} over the direct sub-questions
@@ -451,6 +453,8 @@ def question_states(questions, claims, answers, stale=()):
             status = "过期" if any(c in stale for c in confirmed) else "已回答"
         else:
             status = "没开始"
+        if q.get("version") is not None and q.get("version") in archived and status not in ("有异议", "待确认"):
+            status = "存档"
         show = (confirmed or objected or waiting or [None])[-1]
         out[i] = {"status": status, "claim": show, "claims": ids, "children": {}}
     for q in questions or []:
@@ -539,8 +543,11 @@ def read_reviews(path):
 
 
 def stale_ids(d):
-    """Cards whose evidence is out of date."""
-    return {c["meta"]["id"] for c in d.get("claims") or [] if c.get("stale") and isinstance(c["meta"].get("id"), str)}
+    """Cards whose evidence is out of date and that still ask for something: not the cards of a version the
+    user has set aside (版本存档). Those keep their reasons on the card (c["stale"]) and are left alone."""
+    archived = versions.archived_versions(d)
+    return {c["meta"]["id"] for c in d.get("claims") or [] if c.get("stale") and isinstance(c["meta"].get("id"), str)
+            and not versions.is_archived(d, c, archived)}
 
 
 def changes_since(d, since):
@@ -572,6 +579,7 @@ def problems(d):
     """What a session writing questions/ and claims/ can fix: [(where, what)]. Quiet for a project that has neither."""
     out = []
     questions, claims = d.get("questions") or [], d.get("claims") or []
+    asking = stale_ids(d)   # stale cards that still ask for a new card: not those of a version set aside
     q_ids = {q["meta"].get("id") for q in questions if isinstance(q["meta"].get("id"), str)}
     c_ids = {c["meta"].get("id") for c in claims if isinstance(c["meta"].get("id"), str)}
     parent = {q["meta"]["id"]: q["meta"].get("parent") for q in questions if isinstance(q["meta"].get("id"), str)}
@@ -632,7 +640,7 @@ def problems(d):
             out.append((f, "标了「确认」，但控制台没有用户对它的确认记录：结论由用户在控制台确认，先改回「待确认」"))
         if confirmed and a.get("digest") and c.get("digest") and a["digest"] != c["digest"]:
             out.append((f, "用户确认之后，正文或样本被改过：确认过的结论不改，要改就新写一张结论卡，用 replaces 取代它"))
-        if confirmed and c.get("stale"):
+        if confirmed and c.get("stale") and i in asking:
             out.append((f, "这条确认过的结论过期了（%s）：不要改它，核对后新写一张结论卡，用 replaces 取代它；结论没变也写一张，依据换成新的运行"
                         % "；".join(stale_text(s) for s in c["stale"][:3])))
         if m.get("status") == "待确认":

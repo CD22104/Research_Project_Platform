@@ -182,3 +182,8 @@
 - 文档：`references/close-or-pause-project.md`「有别的对话：不关入口」「不要在后台延时关入口」「用户没有明说「项目」时，先问是哪一件」
 - 代码：`scripts/boardtool.py` 的 `entry_sessions`
 - 测试：`tests/test_tasks.py` 的 `test_who_else_is_in_the_project`、`test_not_being_able_to_tell_is_not_nobody`
+
+### R36 版本存档只收起显示和提醒，不改记录、不碰项目状态和入口，由用户在控制台做
+- 文档：`references/board-format.md`「不改任何记录，不改 `project.json` 的 `status`，不碰常驻入口」「会话不写，也不替用户做」
+- 代码：`scripts/versions.py` 的 `archived_versions`、`version_of`；`scripts/claims.py` 的 `stale_ids`；`platform/server.py` 的 `post_mark`
+- 测试：`tests/test_versions.py` 的 `test_a_stale_card_of_a_version_set_aside_is_left_alone`、`test_the_current_version_is_never_set_aside_and_nothing_is_rewritten`；`tests/test_server.py` 的 `test_set_a_version_aside`
